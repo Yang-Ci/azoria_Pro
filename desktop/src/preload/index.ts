@@ -3,6 +3,12 @@ import type { ControlRequest, DesktopApi, MusicControlRequest } from "../shared/
 import type { ApiProviderInput } from "../shared/usage"
 
 const api: DesktopApi = {
+  sharedDisplays: {
+    snapshot: () => ipcRenderer.invoke("shared-displays:snapshot"),
+    save: settings => ipcRenderer.invoke("shared-displays:save", settings),
+    restore: () => ipcRenderer.invoke("shared-displays:restore"),
+    observeInteraction: () => ipcRenderer.invoke("shared-displays:observe"),
+  },
   island: {
     settings: () => ipcRenderer.invoke("island:settings"),
     update: (settings) => ipcRenderer.invoke("island:update", settings),

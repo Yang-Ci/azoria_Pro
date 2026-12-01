@@ -490,6 +490,22 @@ built-in profile.
 
 ## Display transport model
 
+Shared-display handoff is available in Settings on Ubuntu / GNOME. Enable it on
+each participating computer, select the shared monitor, and leave its input on
+automatic detection. After saving, move YangCi onto that monitor while it shows
+this computer and click once. This learns the monitor's actual input source;
+neither the OS nor the host connector number is treated as an HDMI socket number.
+Click YangCi on that screen again after changing cables to update the mapping.
+Ambiguous identical models, mirrored displays, and unreadable source replies do
+not establish a mapping. A manual input override is also available.
+
+The background source reader temporarily removes only the shared output from the
+local desktop when another computer owns its video, then restores it on return.
+Recovery data is saved atomically before changing the OS layout and survives an
+app restart. The last active screen is never removed, scheduled display sleep is
+respected, and handoff continues in Touch follow mode without a Touch connection.
+Settings includes an action to restore suspended screens and stop handoff.
+
 YangCi expresses brightness, volume, mute, and input selection as DDC/CI VCP
 features. A monitor can expose those features over either:
 

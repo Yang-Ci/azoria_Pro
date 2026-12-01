@@ -64,6 +64,11 @@ function durationValue(value: number | null | undefined) {
 }
 
 export default function App() {
+  useEffect(() => {
+    const observe = (event: PointerEvent) => { if (event.isTrusted) void window.azoria.sharedDisplays.observeInteraction().catch(() => undefined) }
+    window.addEventListener("pointerdown", observe)
+    return () => window.removeEventListener("pointerdown", observe)
+  }, [])
   const [tab, setTab] = useState("control")
   const [touchFollowMode, setTouchFollowMode] = useState<boolean | null>(null)
   const [changingTouchMode, setChangingTouchMode] = useState(false)

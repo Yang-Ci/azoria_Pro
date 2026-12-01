@@ -1,7 +1,7 @@
 import { createHmac } from "node:crypto"
 import path from "node:path"
 import { execFile } from "node:child_process"
-import { app, BrowserWindow, dialog, globalShortcut, ipcMain, Menu, nativeImage, Notification, powerMonitor, safeStorage, Tray, type OpenDialogOptions } from "electron"
+import { app, BrowserWindow, dialog, globalShortcut, ipcMain, Menu, nativeImage, Notification, powerMonitor, safeStorage, screen, Tray, type OpenDialogOptions } from "electron"
 import type { ControlRequest } from "../shared/contracts"
 import type { ApiProviderInput } from "../shared/usage"
 import { loadConfig, saveDisplayPreference } from "./config"
@@ -14,6 +14,7 @@ import { WallpaperManager } from "./wallpaper"
 import { MusicManager } from "./music"
 import { TouchSleepManager } from "./touch-sleep"
 import { DisplayPowerManager } from "./display-power"
+import { SharedDisplayManager } from "./shared-displays"
 import { systemIdleSeconds } from "./system-idle"
 import { PowerDataService } from "./power-data"
 import { TouchRotationManager } from "./touch-rotation"
@@ -190,6 +191,10 @@ if (hasInstanceLock) void app.whenReady().then(async () => {
   await measureStartup("display-power", () => displayPower.initialize())
   displayPower.start()
   app.once("before-quit", () => displayPower.stop())
+  const sharedDisplays = new SharedDisplayManager(app.getPath("userData"), monitor, undefined, () => displayPower.snapshot().off, logger)
+  await measureStartup("shared-displays", () => sharedDisplays.initialize())
+  sharedDisplays.start()
+  app.once("before-quit", () => sharedDisplays.stop())
   const powerData = new PowerDataService()
   const touchRotation = new TouchRotationManager(app.getPath("userData"))
   await measureStartup("touch-rotation", () => touchRotation.initialize())
@@ -335,6 +340,16 @@ if (hasInstanceLock) void app.whenReady().then(async () => {
   ipcMain.handle("monitor:status", () => monitor.status())
   ipcMain.handle("monitor:status-snapshot", () => monitor.statusSnapshot())
   ipcMain.handle("monitor:control-state", () => monitor.controlState())
+  ipcMain.handle("shared-displays:snapshot", () => sharedDisplays.snapshot())
+  ipcMain.handle("shared-displays:save", (_event, input) => sharedDisplays.save(input))
+  ipcMain.handle("shared-displays:restore", () => sharedDisplays.restore())
+  ipcMain.handle("shared-displays:observe", event => {
+    const window = BrowserWindow.fromWebContents(event.sender)
+    if (!window?.isFocused()) return
+    const point = screen.getCursorScreenPoint(), bounds = window.getBounds()
+    if (point.x < bounds.x || point.x >= bounds.x + bounds.width || point.y < bounds.y || point.y >= bounds.y + bounds.height) return
+    return sharedDisplays.observeInteraction({ ...point, displayName: screen.getDisplayNearestPoint(point).label })
+  })
   ipcMain.handle("monitor:relay-status", () => { requireTouchControl(); return lan.relayStatus() })
   ipcMain.handle("monitor:control", (_event, request: ControlRequest) => {
     if (displayPower.snapshot().off && monitor.connectionSnapshot().transport !== "internal-panel" &&

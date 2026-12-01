@@ -6,6 +6,7 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Switch } from "@/components/ui/switch"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
+import { SharedDisplaysCard } from "./shared-displays-card"
 
 function IslandSettingsCard() {
   const [settings, setSettings] = useState<IslandSettingsSnapshot | null>(null)
@@ -55,7 +56,7 @@ export function DesktopSettingsCard({ onMessage }: { onMessage(message: string):
   ]
   const fields: Array<{ key: "brightnessUp" | "brightnessDown" | "nextScene"; label: string }> = [{ key: "brightnessUp", label: "提高亮度" }, { key: "brightnessDown", label: "降低亮度" }, { key: "nextScene", label: "下一个亮度场景" }]
   const dirty = draft && saved && fields.some(item => draft[item.key] !== saved[item.key]) || draft && saved && toggles.some(item => draft[item.key] !== saved[item.key])
-  return <div className="space-y-5"><IslandSettingsCard /><Card><CardHeader><CardTitle>托盘与快捷键</CardTitle><CardDescription>保存后立即生效，开机启动和全局快捷键默认关闭。</CardDescription></CardHeader><CardContent className="space-y-5">{draft && <>
+  return <div className="space-y-5"><IslandSettingsCard /><SharedDisplaysCard /><Card><CardHeader><CardTitle>托盘与快捷键</CardTitle><CardDescription>保存后立即生效，开机启动和全局快捷键默认关闭。</CardDescription></CardHeader><CardContent className="space-y-5">{draft && <>
     {toggles.map(item => <div key={item.key} className="flex items-start justify-between gap-6"><div className="space-y-1"><Label htmlFor={`desktop-${item.key}`}>{item.label}</Label><p className="text-xs leading-5 text-muted-foreground">{item.detail}</p></div><Switch id={`desktop-${item.key}`} checked={draft[item.key]} disabled={busy || item.disabled} onCheckedChange={value => setDraft({ ...draft, [item.key]: value })} /></div>)}
     <div className="grid gap-4 border-t border-border pt-4 sm:grid-cols-3">{fields.map(item => <div key={item.key} className="space-y-2"><Label htmlFor={`hotkey-${item.key}`}>{item.label}</Label><Input id={`hotkey-${item.key}`} value={draft[item.key]} maxLength={80} disabled={busy || !draft.hotkeysEnabled} onChange={event => setDraft({ ...draft, [item.key]: event.target.value })} /></div>)}</div>
     <p className="text-xs text-muted-foreground">默认 Ctrl / Command + Alt + ↑ / ↓ 调亮度，Ctrl / Command + Alt + S 切换场景。可填写例如 Ctrl+Alt+Up；占用冲突会提示。</p>

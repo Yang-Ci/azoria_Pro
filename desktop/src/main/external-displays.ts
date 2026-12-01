@@ -3,7 +3,7 @@ import { promisify } from "node:util"
 
 const run = promisify(execFile)
 export interface DisplayLayout {
-  monitors: Array<{ connector: string; builtin: boolean; modes: Array<{ id: string; preferred: boolean }> }>
+  monitors: Array<{ connector: string; builtin: boolean; modes: Array<{ id: string; preferred: boolean; width?: number; height?: number }> }>
   groups: Array<{ x: number; y: number; scale: number; transform: number; primary: boolean; monitors: Array<{ connector: string; mode: string }> }>
   layoutMode: number
 }
@@ -25,7 +25,7 @@ serial, monitors, groups, props = call("GetCurrentState")
 current = {}
 for spec, modes, attributes in monitors:
     current[spec[0]] = {"connector": spec[0], "builtin": bool(attributes.get("is-builtin", False)),
-        "modes": [{"id": mode[0], "preferred": bool(mode[-1].get("is-preferred", False)), "current": bool(mode[-1].get("is-current", False))} for mode in modes]}
+        "modes": [{"id": mode[0], "width": mode[1], "height": mode[2], "preferred": bool(mode[-1].get("is-preferred", False)), "current": bool(mode[-1].get("is-current", False))} for mode in modes]}
 saved_groups = []
 for x,y,scale,transform,primary,specs,attributes in groups:
     selected = []
@@ -67,7 +67,7 @@ options = {}
 if layout["layoutMode"] != props.get("layout-mode", 1):
     if not props.get("supports-changing-layout-mode", False): raise RuntimeError("Desktop cannot change the stored layout mode")
     options["layout-mode"] = GLib.Variant("u", layout["layoutMode"])
-call("ApplyMonitorsConfig", GLib.Variant("(uua(iiduba(ssa{sv}))a{sv})", (serial,1,selected,options)))
+call("ApplyMonitorsConfig", GLib.Variant("(uua(iiduba(ssa{sv}))a{sv})", (serial,0 if action == "verify" else 1,selected,options)))
 print(json.dumps({"ok":True}))
 `
 
@@ -102,6 +102,7 @@ GLib.MainLoop().run()
     }
   }
   async capture(): Promise<DisplayLayout> { return JSON.parse(await this.command("capture")) as DisplayLayout }
+  async verify(layout: DisplayLayout): Promise<void> { await this.command("verify", layout) }
   async isolate(layout: DisplayLayout): Promise<void> { await this.command("off", layout) }
   async restore(layout: DisplayLayout): Promise<void> {
     const expected = layout.groups.flatMap(group => group.monitors.map(monitor => monitor.connector))

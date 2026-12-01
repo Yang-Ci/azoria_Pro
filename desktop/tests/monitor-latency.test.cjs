@@ -148,6 +148,29 @@ test('input settling suppresses background DDC reads without delaying a new swit
   assert.deepEqual(writes, ['hdmi2', 'dp1'])
 })
 
+test('a Touch switch aborts an in-flight passive DDC process rather than waiting for its timeout', { timeout: 1000 }, async () => {
+  const { monitor, writes } = fixture()
+  monitor.sidecarBinary = process.execPath
+  let started, aborted = false
+  const reading = new Promise(resolve => { started = resolve })
+  monitor.command = async (_binary, _args, _timeout, signal) => {
+    assert.ok(signal, 'Passive status subprocesses must be cancellable')
+    started()
+    return new Promise((_resolve, reject) => signal.addEventListener('abort', () => {
+      aborted = true
+      reject(Error('aborted'))
+    }, { once: true }))
+  }
+  monitor.read = async () => { const result = await monitor.get('native-ddc', 16); return result.current }
+  const status = monitor.status()
+  await reading
+  const command = monitor.control({ control: 'input', value: 'hdmi2' }, 'touch')
+  await Promise.all([status, command])
+  assert.equal(aborted, true)
+  assert.deepEqual(writes, ['hdmi2'])
+  assert.equal(monitor.backgroundAbort, undefined)
+})
+
 test('a user command aborts a slow background capability query before writing', async () => {
   const { monitor, writes } = fixture()
   monitor.displays = [{ id: 'screen', index: 1, name: 'Screen' }]

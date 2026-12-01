@@ -277,6 +277,71 @@ test('a queued command from the previous display is discarded after switching', 
   assert.equal(monitor.connectionSnapshot().displayId, 'stable-2')
 })
 
+test('dropdown switching cannot change the target of an already-started Touch write or its readback', async () => {
+  const { monitor } = fixture()
+  await monitor.detect(true)
+  let started, release
+  const writing = new Promise(resolve => { started = resolve })
+  const gate = new Promise(resolve => { release = resolve })
+  const targets = []
+  monitor.write = async () => { targets.push(monitor.connectionSnapshot().displayId); started(); await gate }
+  monitor.read = async () => { targets.push(monitor.connectionSnapshot().displayId); return 77 }
+  const command = monitor.control({ control: 'brightness', value: 77 }, 'touch')
+  await writing
+  const switching = monitor.selectDisplay('stable-2')
+  await new Promise(resolve => setImmediate(resolve))
+  const whileWriting = monitor.connectionSnapshot().displayId
+  release()
+  await Promise.all([command, switching])
+  assert.equal(whileWriting, 'stable-1')
+  assert.deepEqual(targets, ['stable-1', 'stable-1'])
+  assert.equal(monitor.connectionSnapshot().displayId, 'stable-2')
+})
+
+test('concurrent dropdown requests finish in the user request order despite slow enumeration', async () => {
+  const { monitor } = fixture()
+  await monitor.detect(true)
+  const enumerate = monitor.enumerateDisplays.bind(monitor)
+  let release
+  const gate = new Promise(resolve => { release = resolve })
+  let calls = 0
+  monitor.enumerateDisplays = async () => { if (++calls === 1) await gate; return enumerate() }
+  const first = monitor.selectDisplay('stable-2')
+  const last = monitor.selectDisplay('stable-1')
+  await new Promise(resolve => setImmediate(resolve))
+  release()
+  await Promise.all([first, last])
+  assert.equal(monitor.connectionSnapshot().displayId, 'stable-1')
+  assert.equal(calls, 2, 'Selecting a target must not enumerate it twice')
+  assert.equal(monitor.pendingControls, 0)
+})
+
+test('exact and prefixed numeric stable IDs cannot be confused with another display index', async () => {
+  for (const id of ['1', '1-panel']) {
+    const { monitor } = fixture(id)
+    const sidecar = monitor.sidecar
+    monitor.sidecar = async request => request.operation === 'enumerate'
+      ? [{ display: 1, id: 'other', model: 'Other screen' }, { display: 2, id, model: 'Chosen screen' }]
+      : sidecar(request)
+    await monitor.detect(true)
+    assert.equal(monitor.connectionSnapshot().displayId, id)
+    assert.equal(monitor.connectionSnapshot().displayName, 'Chosen screen')
+    assert.equal(monitor.displayIndex(), 2)
+  }
+})
+
+test('shared-screen source reads are targeted, physical and independent of the Touch target', async () => {
+  const { monitor } = automaticTargetFixture()
+  await monitor.detect(true)
+  await monitor.control({ control: 'input', value: 'internal' })
+  assert.equal(await monitor.readDisplayInput('desktop'), 'hdmi2')
+  assert.equal(monitor.connectionSnapshot().displayId, 'panel')
+  assert.equal(monitor.snapshot().input, 'internal')
+  assert.equal(await monitor.readDisplayInput('portable'), null, 'Broken/select-only VCP sources are not reliable ownership evidence')
+  monitor.setExternalPowerOff(true)
+  assert.equal(await monitor.readDisplayInput('desktop'), null)
+})
+
 function internalPanelFixture(system = 'windows') {
   const monitor = new MonitorController('stable-1')
   monitor.profiles = [internalPanelProfile, fallbackProfile]

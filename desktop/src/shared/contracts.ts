@@ -90,6 +90,17 @@ export interface MonitorDisplayList {
   displays: MonitorDisplaySummary[]
 }
 
+export interface SharedDisplaySettings {
+  enabled: boolean
+  displays: Array<{ displayId: string; input: InputSource | "auto" }>
+}
+export interface SharedDisplaySnapshot extends SharedDisplaySettings {
+  supported: boolean
+  suspendedDisplayIds: string[]
+  learnedInputs: Array<{ displayId: string; input: InputSource }>
+  error: string | null
+}
+
 export interface BrightnessBaseline { displayId: string; baseline: number }
 export interface BrightnessLinkSettings { enabled: boolean; displays: BrightnessBaseline[] }
 export interface BrightnessScene { id: string; name: string; displays: BrightnessBaseline[] }
@@ -459,6 +470,12 @@ export interface PowerApi {
 }
 
 export interface DesktopApi {
+  sharedDisplays: {
+    snapshot(): Promise<SharedDisplaySnapshot>
+    save(settings: SharedDisplaySettings): Promise<SharedDisplaySnapshot>
+    restore(): Promise<SharedDisplaySnapshot>
+    observeInteraction(): Promise<void>
+  }
   island: {
     settings(): Promise<IslandSettingsSnapshot>
     update(settings: IslandSettings): Promise<IslandSettingsSnapshot>

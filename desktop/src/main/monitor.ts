@@ -179,12 +179,14 @@ export class MonitorController {
   private readonly inputDetection = new Map<string, { signature: string; at: number; current?: InputSource; supported: InputSource[] | null; selectOnly: boolean }>()
   private inputDetectionRefresh?: Promise<void>
   private inputProbeAbort?: AbortController
+  private backgroundAbort?: AbortController
   private displayTopologyRefresh?: Promise<void>
   private selectedInputTarget?: { displayId: string; input: InputSource }
   private readonly displayControlCache = new Map<string, CachedDisplayControl>()
   private publishedControlState?: MonitorControlState
   private lastPreview?: { control: ControlName; value: ControlRequest["value"]; source: ControlSource; transport: MonitorTransport; at: number }
   private readonly brightnessControllers = new Map<string, { ready: Promise<MonitorController>; expiresAt: number }>()
+  private readonly inputChangeListeners = new Set<() => void>()
 
   constructor(
     private display = "1",
@@ -408,25 +410,57 @@ export class MonitorController {
 
   async selectDisplay(displayId: string): Promise<MonitorConnectionInfo> {
     if (typeof displayId !== "string" || !displayId || displayId.length > 128) throw new Error("显示器 ID 无效")
-    if (displayId !== this.display) this.displayGeneration++
-    this.displays = await this.enumerateDisplays()
-    const numeric = Number.parseInt(displayId, 10)
-    const selected = this.displays.find((display) => display.id === displayId) ||
-      (Number.isSafeInteger(numeric) && numeric > 0 && String(numeric) === displayId
-        ? this.displays.find((display) => display.index === numeric)
-        : undefined)
-    if (!selected) throw new Error("显示器不存在")
-    if (this.display !== selected.id) {
-      this.activateDisplay(selected, false)
-      await this.enqueue(() => this.detect(true))
-    }
-    await this.refreshInputDetection()
-    const detected = this.inputDetection.get(selected.id)
-    if (detected?.current) {
-      this.lastStatus.input = detected.current
-      if (detected.selectOnly) this.selectedInputTarget = { displayId: selected.id, input: detected.current }
-    }
-    return this.connectionSnapshot()
+    this.displayGeneration++
+    this.inputProbeAbort?.abort()
+    this.backgroundAbort?.abort()
+    this.pendingControls++
+    return this.enqueue(async () => {
+      this.displays = await this.enumerateDisplays()
+      const selected = this.findDisplay(displayId)
+      if (!selected) throw new Error("显示器不存在")
+      if (this.display !== selected.id) {
+        this.activateDisplay(selected, false)
+        await this.detect(true, this.displays)
+      }
+      await this.refreshInputDetection()
+      const detected = this.inputDetection.get(selected.id)
+      if (detected?.current) {
+        this.lastStatus.input = detected.current
+        if (detected.selectOnly) this.selectedInputTarget = { displayId: selected.id, input: detected.current }
+      }
+      return this.connectionSnapshot()
+    }).finally(() => { this.pendingControls--; this.lastControlAt = Date.now() })
+  }
+
+  onInputChange(listener: () => void): () => void {
+    this.inputChangeListeners.add(listener)
+    return () => { this.inputChangeListeners.delete(listener) }
+  }
+
+  displaySummaries(): MonitorDisplaySummary[] { return structuredClone(this.displays) }
+
+  // Read the physical source independently of the Touch's selected target.
+  // Unknown/failed replies must never be interpreted as a reason to hide a screen.
+  readDisplayInput(displayId: string, forLearning = false): Promise<InputSource | null> {
+    return this.enqueue(async () => {
+      if (this.pendingControls || this.externalPowerOff || forLearning && this.controlsActive()) return null
+      const display = this.displays.find(item => item.id === displayId)
+      if (!display || display.transport === "internal-panel" || this.inputDetection.get(displayId)?.selectOnly) return null
+      const cached = this.displayControlCache.get(displayId)
+      const profile = (displayId === this.activeDisplayId() ? this.profile : undefined) ||
+        (cached?.signature === this.displayControlSignature(display) ? cached.profile : undefined) ||
+        this.profiles.find(candidate => !candidate.fallback && candidate.match?.displayNamePattern &&
+          new RegExp(candidate.match.displayNamePattern, "i").test(display.name)) ||
+        this.profiles.find(candidate => candidate.fallback)
+      const abort = new AbortController()
+      this.inputProbeAbort = abort
+      try {
+        const result = await this.sidecarValue({ operation: "get", transport: "native-ddc", display: display.index,
+          ...(process.platform === "linux" ? { display_id: display.id } : {}), vcp: 0x60 }, abort.signal)
+        return profile?.ddc?.inputReadValues[String(result.current)] || null
+      } catch { return null }
+      finally { if (this.inputProbeAbort === abort) this.inputProbeAbort = undefined }
+    })
   }
 
   private refreshInputDetection(background = false): Promise<void> {
@@ -559,7 +593,7 @@ export class MonitorController {
     return stdout.trim()
   }
 
-  private async sidecar(request: Record<string, unknown>, signal?: AbortSignal): Promise<unknown> {
+  private async sidecar(request: Record<string, unknown>, signal = this.backgroundAbort?.signal): Promise<unknown> {
     if (!existsSync(this.sidecarBinary)) throw new Error("显示器控制组件不可用")
     let output = ""
     try {
@@ -727,7 +761,7 @@ export class MonitorController {
       knownDisplays ? Promise.resolve(this.activeDisplay()?.name || "未检测到显示器") : this.detectDisplayName(),
       this.targetedBrightnessOnly ? Promise.resolve(undefined) : this.probeHidDdc(),
     ])
-    const selected = this.displays.find((display) => display.id === this.display || display.index === Number.parseInt(this.display, 10))
+    const selected = this.activeDisplay()
     const selectedInternalPanel = selected?.transport === "internal-panel"
     if (selected && !selectedInternalPanel) this.externalDisplayId = selected.id
     if (selectedInternalPanel) this.lastStatus.input = "internal"
@@ -802,7 +836,12 @@ export class MonitorController {
   }
 
   private activeDisplay(): MonitorDisplaySummary | undefined {
-    return this.displays.find((display) => display.id === this.display || display.index === Number.parseInt(this.display, 10))
+    return this.findDisplay(this.display)
+  }
+
+  private findDisplay(id: string): MonitorDisplaySummary | undefined {
+    return this.displays.find(display => display.id === id) ||
+      (/^[1-9]\d*$/.test(id) ? this.displays.find(display => display.index === Number(id)) : undefined)
   }
 
   private activeDisplayId(): string {
@@ -876,6 +915,7 @@ export class MonitorController {
     this.lastKnownTransport = undefined
     this.lastTransportSuccessAt = 0
     this.lastPreview = undefined
+    this.inputSettleUntil = 0
   }
 
   private label(transport: MonitorTransport): string {
@@ -944,6 +984,13 @@ export class MonitorController {
     const result = this.operationQueue.then(operation, operation)
     this.operationQueue = result.then(() => undefined, () => undefined)
     return result
+  }
+
+  private async passive<T>(operation: () => Promise<T>): Promise<T> {
+    const abort = new AbortController()
+    this.backgroundAbort = abort
+    try { return await operation() }
+    finally { if (this.backgroundAbort === abort) this.backgroundAbort = undefined }
   }
 
   private valuesMatch(control: ControlName, left: number | boolean | ControlTarget, right: number | boolean | ControlTarget): boolean {
@@ -1053,7 +1100,7 @@ export class MonitorController {
   }
 
   status(): Promise<MonitorStatus> {
-    return this.enqueue(() => this.readStatus())
+    return this.enqueue(() => this.passive(() => this.readStatus()))
   }
 
   snapshot(): MonitorStatus {
@@ -1066,7 +1113,7 @@ export class MonitorController {
 
   startBackgroundStatus(intervalMs = 5000, fullIntervalMs = 30000): void {
     if (this.backgroundTimer) return
-    void this.enqueue(() => this.readStatus()).catch(() => undefined)
+    void this.enqueue(() => this.passive(() => this.readStatus())).catch(() => undefined)
     let elapsed = 0
     this.backgroundTimer = setInterval(() => {
       elapsed += intervalMs
@@ -1074,14 +1121,14 @@ export class MonitorController {
       const readFull = elapsed >= fullIntervalMs
       if (readFull) elapsed = 0
       this.backgroundPending = true
-      void this.enqueue(async () => {
+      void this.enqueue(() => this.passive(async () => {
         if (this.controlsActive()) return this.snapshot()
         if (readFull) {
           await this.ensureInputTopology()
           await this.refreshInputDetection(true)
         }
         return readFull ? this.readStatus() : this.readFastStatus()
-      })
+      }))
         .catch(() => undefined)
         .finally(() => { this.backgroundPending = false })
     }, intervalMs)
@@ -1357,6 +1404,7 @@ export class MonitorController {
     const queuedAt = Date.now()
     this.latestControl.set(request.control, sequence)
     this.inputProbeAbort?.abort()
+    this.backgroundAbort?.abort()
     this.pendingControls++
     this.lastControlAt = queuedAt
     return this.enqueue(async () => {
@@ -1371,6 +1419,7 @@ export class MonitorController {
     }).finally(() => {
       this.pendingControls--
       this.lastControlAt = Date.now()
+      if (request.control === "input") for (const listener of this.inputChangeListeners) listener()
     })
   }
 
