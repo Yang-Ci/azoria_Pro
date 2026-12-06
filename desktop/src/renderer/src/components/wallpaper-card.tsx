@@ -86,8 +86,8 @@ export function WallpaperCard({ devices, onMessage }: { devices: LanDevice[]; on
     if (!file) return
     setProcessing(true); setBusy(true); setProgress(0); setError(null)
     try {
-      const limits = devices.map(device => device.wallpaperLimit).filter((limit): limit is number => typeof limit === "number" && Number.isInteger(limit) && limit > 0)
-      const packageLimit = limits.length === devices.length && limits.length > 0 ? Math.min(...limits) - 64 * 1024 : 3 * 1024 * 1024 - 64 * 1024
+      const limits = devices.map(device => device.wallpaperLimit ?? 3 * 1024 * 1024)
+      const packageLimit = (limits.length ? Math.min(...limits) : 3 * 1024 * 1024) - 64 * 1024
       const input = await createWallpaperUpload(file, packageLimit, crop, setProgress)
       await window.azoria.wallpaper.upload(input)
       await refresh(); setFile(null)
@@ -147,6 +147,9 @@ export function WallpaperCard({ devices, onMessage }: { devices: LanDevice[]; on
           </div>
         </div>)}
       </div> : <div className="flex flex-col items-center gap-3 rounded-lg border border-dashed border-border px-6 py-10 text-center"><ImageIcon className="size-8 text-muted-foreground" /><p className="text-sm">{library ? "添加第一张壁纸" : "正在读取壁纸库…"}</p><p className="text-xs text-muted-foreground">选择图片或视频，先预览裁切效果，再保存到壁纸库。</p><Button variant="outline" disabled={busy || !library} onClick={() => inputRef.current?.click()}><Upload className="size-4" />选择图片或视频</Button></div>}
+      {current && devices.filter(device => device.wallpaperHash !== current.sha256 &&
+        device.wallpaperLimit !== undefined && current.size > device.wallpaperLimit).map(device =>
+        <p key={device.id} role="status" className="text-sm text-amber-400">{device.name} 无法同步当前壁纸。可接收 {Math.floor(device.wallpaperLimit! / 1024)} KiB，壁纸需要 {Math.ceil(current.size / 1024)} KiB。设备已保留原壁纸。</p>)}
       {draft && items.length ? <fieldset disabled={busy} className="space-y-5 rounded-xl border border-border p-4">
         <div className="flex flex-wrap items-center justify-between gap-3"><h3 className="flex items-center gap-2 text-sm font-medium"><ListVideo className="size-4 text-muted-foreground" />播放列表与定时切换</h3>{dirty.current ? <Badge variant="outline" className="text-amber-300">设置尚未保存</Badge> : null}</div>
         <div className="grid gap-4 sm:grid-cols-3">

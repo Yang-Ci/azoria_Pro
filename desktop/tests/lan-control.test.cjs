@@ -82,3 +82,14 @@ test('input delivery acknowledges the command without claiming that video is vis
   const result = f.packets.find(packet => packet.port === 8733)
   assert.ok(result.wire.endsWith('|1|0|input|hdmi2'))
 })
+
+test('Touch registration can clear the wallpaper hash and report zero available space', t => {
+  const { lan } = fixture(t)
+  const id = '68F6578FEE68', address = '192.168.1.3'
+  lan.rememberTouch(id, address, { wallpaperHash: 'a'.repeat(64), wallpaperLimit: 1024 })
+  lan.rememberTouch(id, address, { wallpaperHash: '', wallpaperLimit: 0 })
+  lan.rememberTouch(id, address)
+  const { device } = lan.touchDevices.get(id)
+  assert.equal(device.wallpaperHash, '')
+  assert.equal(device.wallpaperLimit, 0)
+})

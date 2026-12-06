@@ -1,6 +1,7 @@
 #include "features/display_control/service.h"
 
 #include <HTTPClient.h>
+#include <atomic>
 #include <WiFi.h>
 #include <sys/time.h>
 #include <WiFiUdp.h>
@@ -54,8 +55,6 @@ constexpr uint32_t kConfirmedSettleMs = 2000;
 constexpr uint32_t kRegistrationIntervalMs = 30000;
 constexpr uint32_t kBleHealthIntervalMs = 5000;
 constexpr uint32_t kIdleStatusIntervalMs = 750;
-// Status polling can synchronously download and validate a replacement
-// wallpaper. Leave headroom for the nested HTTP and filesystem call chains.
 constexpr uint32_t kRemoteTaskStackSize = 12 * 1024;
 #ifndef AZORIA_FIRMWARE_VERSION
 #define AZORIA_FIRMWARE_VERSION "1.0.1"
@@ -604,6 +603,37 @@ void registerDevice() {
   }
 }
 
+// Only the remote task submits work. The worker owns this snapshot until it
+// publishes completion, even if discovery changes the desktop address.
+void scheduleWallpaper(const String &hash, int size) {
+  static String job_host, job_hash;
+  static uint16_t job_port;
+  static size_t job_size;
+  static uint32_t last_attempt;
+  static std::atomic<bool> busy{false}, updated{false};
+  if (busy.load()) return;
+  if (updated.exchange(false)) registerDevice();
+  if (size < 0 || (size == 0) != hash.isEmpty() ||
+      Wallpaper::currentHash() == hash) return;
+  if (job_host == remote_config.host && job_port == remote_config.port &&
+      job_hash == hash && millis() - last_attempt < 30000) return;
+  job_host = remote_config.host;
+  job_port = remote_config.port;
+  job_hash = hash;
+  job_size = size;
+  last_attempt = millis();
+  busy.store(true);
+  auto run = [](void *) {
+    updated.store(Wallpaper::sync(job_host, job_port, job_hash, job_size));
+    busy.store(false);
+    vTaskDelete(nullptr);
+  };
+  if (xTaskCreate(run, "wallpaper-sync", 8192, nullptr, 1, nullptr) != pdPASS) {
+    busy.store(false);
+    Serial.println("WALLPAPER_SYNC,worker=unavailable");
+  }
+}
+
 void readUsage() {
   uint8_t index;
   xSemaphoreTake(state_mutex, portMAX_DELAY);
@@ -922,12 +952,7 @@ bool readStatus() {
   }
   if (wallpaper_metadata_present && WiFi.status() == WL_CONNECTED &&
       !remote_config.host.isEmpty()) {
-    const String previous_wallpaper_hash = Wallpaper::currentHash();
-    Wallpaper::sync(remote_config.host, remote_config.port,
-                    wallpaper_hash,
-                    wallpaper_size > 0 ? static_cast<size_t>(wallpaper_size)
-                                       : 0);
-    if (Wallpaper::currentHash() != previous_wallpaper_hash) registerDevice();
+    scheduleWallpaper(wallpaper_hash, wallpaper_size);
   }
   return true;
 }

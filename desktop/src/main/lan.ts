@@ -285,13 +285,13 @@ export class LanController {
     const firmware = details?.firmware && details.firmware.length <= 32
       ? details.firmware
       : existing?.firmware || ""
-    const wallpaperHash = details?.wallpaperHash && /^[0-9a-f]{64}$/.test(details.wallpaperHash)
+    const wallpaperHash = details?.wallpaperHash === "" || (details?.wallpaperHash && /^[0-9a-f]{64}$/.test(details.wallpaperHash))
       ? details.wallpaperHash
       : existing?.wallpaperHash || ""
     const wallpaperStorage = details?.wallpaperStorage ?? existing?.wallpaperStorage
     const reportedWallpaperLimit = details?.wallpaperLimit
     const wallpaperLimit = typeof reportedWallpaperLimit === "number" &&
-      Number.isInteger(reportedWallpaperLimit) && reportedWallpaperLimit > 0
+      Number.isInteger(reportedWallpaperLimit) && reportedWallpaperLimit >= 0
       ? reportedWallpaperLimit
       : existing?.wallpaperLimit
     this.touchDevices.set(id, {

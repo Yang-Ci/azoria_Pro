@@ -2,6 +2,7 @@
 
 #include <Arduino.h>
 #include <WiFi.h>
+#include <atomic>
 
 #include "services/device_config.h"
 #include "platform/board.h"
@@ -14,6 +15,7 @@
 namespace {
 
 String input;
+std::atomic<bool> wifi_busy{false};
 constexpr uint16_t kScreenWidth = 480;
 constexpr uint16_t kScreenHeight = 480;
 constexpr size_t kScreenshotBytes =
@@ -167,6 +169,54 @@ void scanNetworks() {
   }
 }
 
+void testCredentials(const DeviceConfig &config) {
+  DeviceConfig saved_config;
+  bool has_saved_config = loadDeviceConfig(saved_config);
+  Serial.println("AZORIA_CONNECTING testing Wi-Fi credentials");
+  WiFi.mode(WIFI_STA);
+  WiFi.setAutoReconnect(false);
+  WiFi.disconnect(false, true, 1000);
+  WiFi.begin(config.ssid.c_str(), config.password.c_str());
+  if (!waitForWiFi(20000)) {
+    WiFi.disconnect(false, true, 1000);
+    Serial.println("AZORIA_ERROR Wi-Fi connection failed; check the password");
+    Serial.flush();
+    // The new credentials were only tested and were never saved. Bring the
+    // previous network back so a typo cannot strand an already configured
+    // controller or interrupt its normal Desktop connection.
+    if (has_saved_config && !saved_config.ssid.isEmpty()) restoreSavedWiFi(saved_config);
+    return;
+  }
+
+  WiFi.setAutoReconnect(true);
+  saveDeviceConfig(config);
+  Serial.printf("AZORIA_WIFI_OK ip=%s\n", WiFi.localIP().toString().c_str());
+  Serial.println("AZORIA_OK configuration saved");
+  Serial.flush();
+  delay(250);
+  ESP.restart();
+}
+
+// The main task keeps servicing LVGL, BLE and USB throughout a scan or association.
+void startWiFiJob(const DeviceConfig *config) {
+  if (wifi_busy.exchange(true)) {
+    Serial.println("AZORIA_ERROR Wi-Fi operation in progress");
+    return;
+  }
+  static DeviceConfig candidate;
+  if (config) candidate = *config;
+  const auto run = [](void *arg) {
+    if (arg) testCredentials(*static_cast<DeviceConfig *>(arg));
+    else scanNetworks();
+    wifi_busy.store(false);
+    vTaskDelete(nullptr);
+  };
+  if (xTaskCreate(run, "usb-wifi", 6144, config ? &candidate : nullptr, 1, nullptr) != pdPASS) {
+    wifi_busy.store(false);
+    Serial.println("AZORIA_ERROR unable to start Wi-Fi operation");
+  }
+}
+
 void sendScreenshot(void *source) {
   if (!source) {
     Serial.println("AZORIA_SCREENSHOT_ERROR framebuffer unavailable");
@@ -199,6 +249,12 @@ void handleLine(String line) {
   }
   if (line == "AZORIA_SCREENSHOT CURRENT") {
     sendScreenshot(Board::currentFrameBuffer());
+    return;
+  }
+  if (line == "AZORIA_WALLPAPER_STATE") {
+    Serial.printf("AZORIA_WALLPAPER_STATE storage=%s limit=%u hash=%s\n",
+                  Wallpaper::storageKind(), static_cast<unsigned>(Wallpaper::packageLimit()),
+                  Wallpaper::currentHash().c_str());
     return;
   }
   if (line == "AZORIA_WALLPAPER") { Wallpaper::show(); Serial.println("AZORIA_WALLPAPER_READY"); return; }
@@ -243,7 +299,7 @@ void handleLine(String line) {
     return;
   }
   if (line == "AZORIA_SCAN") {
-    scanNetworks();
+    startWiFiJob(nullptr);
     return;
   }
   if (line == "AZORIA_TOUCH_DIAG") {
@@ -281,6 +337,7 @@ void handleLine(String line) {
   }
   constexpr char pair_prefix[] = "AZORIA_PAIR ";
   if (line.startsWith(pair_prefix)) {
+    if (usbWiFiBusy()) { Serial.println("AZORIA_ERROR Wi-Fi operation in progress"); return; }
     String token = formValue(line.substring(sizeof(pair_prefix) - 1), "token");
     if (token.length() < 20 || token.length() > 128) {
       Serial.println("AZORIA_ERROR invalid pairing token");
@@ -316,31 +373,7 @@ void handleLine(String line) {
     return;
   }
 
-  DeviceConfig saved_config;
-  bool has_saved_config = loadDeviceConfig(saved_config);
-  Serial.println("AZORIA_CONNECTING testing Wi-Fi credentials");
-  WiFi.mode(WIFI_STA);
-  WiFi.setAutoReconnect(false);
-  WiFi.disconnect(false, true, 1000);
-  WiFi.begin(config.ssid.c_str(), config.password.c_str());
-  if (!waitForWiFi(20000)) {
-    WiFi.disconnect(false, true, 1000);
-    Serial.println("AZORIA_ERROR Wi-Fi connection failed; check the password");
-    Serial.flush();
-    // The new credentials were only tested and were never saved. Bring the
-    // previous network back so a typo cannot strand an already configured
-    // controller or interrupt its normal Desktop connection.
-    if (has_saved_config) restoreSavedWiFi(saved_config);
-    return;
-  }
-
-  WiFi.setAutoReconnect(true);
-  saveDeviceConfig(config);
-  Serial.printf("AZORIA_WIFI_OK ip=%s\n", WiFi.localIP().toString().c_str());
-  Serial.println("AZORIA_OK configuration saved");
-  Serial.flush();
-  delay(250);
-  ESP.restart();
+  startWiFiJob(&config);
 }
 
 }  // namespace
@@ -370,3 +403,5 @@ void usbProvisioningLoop() {
     }
   }
 }
+
+bool usbWiFiBusy() { return wifi_busy.load(); }

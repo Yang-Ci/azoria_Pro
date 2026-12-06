@@ -33,6 +33,8 @@ namespace {
 
 constexpr char kPackagePath[] = "/wallpaper.azw";
 constexpr char kTemporaryPath[] = "/wallpaper.tmp";
+constexpr char kPreviousPath[] = "/wallpaper.prev";
+constexpr char kPreviousHash[] = "/wallpaper.oldsha";
 constexpr char kHashPath[] = "/wallpaper.sha";
 constexpr size_t kHeaderSize = 20;
 constexpr size_t kFlashMaxPackageSize = 3200000;
@@ -98,7 +100,7 @@ uint32_t playback_skipped_frames = 0;
 uint32_t last_recovery_log = 0;
 bool is_active = false;
 bool playback_needs_reload = false;
-bool filesystem_ready = false;
+std::atomic<bool> filesystem_ready{false};
 bool using_sd = false;
 volatile bool sd_command_trace = false;
 uint32_t sd_command_trace_sample = 0;
@@ -109,22 +111,40 @@ size_t maxPackageSize() {
   return using_sd ? kSdMaxPackageSize : kFlashMaxPackageSize;
 }
 
-uint64_t storageTotalBytes() {
-  if (!using_sd) return LittleFS.totalBytes();
-  uint64_t total_bytes = 0;
-  uint64_t free_bytes = 0;
-  return esp_vfs_fat_info(kSdMountPoint, &total_bytes, &free_bytes) == ESP_OK
-             ? total_bytes
-             : 0;
+std::atomic<size_t> replacement_limit{0};
+
+size_t updateReplacementLimit() {
+  uint64_t total = 0, free = 0;
+  if (using_sd) {
+    if (esp_vfs_fat_info(kSdMountPoint, &total, &free) != ESP_OK) free = 0;
+  } else {
+    total = LittleFS.totalBytes();
+    const size_t used = LittleFS.usedBytes();
+    free = total > used ? total - used : 0;
+  }
+  const size_t limit = std::min<uint64_t>(maxPackageSize(), free > 4096 ? free - 4096 : 0);
+  replacement_limit.store(limit);
+  return limit;
 }
 
-uint64_t storageUsedBytes() {
-  if (!using_sd) return LittleFS.usedBytes();
-  uint64_t total_bytes = 0;
-  uint64_t free_bytes = 0;
-  return esp_vfs_fat_info(kSdMountPoint, &total_bytes, &free_bytes) == ESP_OK
-             ? total_bytes - free_bytes
-             : 0;
+bool writeHash(const char *path, const String &hash) {
+  File file = storage->open(path, "w");
+  if (!file) return false;
+  const bool written = file.print(hash) == hash.length();
+  file.close();
+  return written;
+}
+
+// The presence of the old package is the rollback marker. Restore its hash
+// first so an interrupted rollback can be retried on the next boot.
+bool restorePrevious() {
+  if (!storage->exists(kPreviousPath)) return true;
+  File file = storage->open(kPreviousHash, "r");
+  String hash = file ? file.readString() : "";
+  file.close();
+  if (hash.length() != 64 || !writeHash(kHashPath, hash)) return false;
+  if (storage->exists(kPackagePath) && !storage->remove(kPackagePath)) return false;
+  return storage->rename(kPreviousPath, kPackagePath);
 }
 
 uint16_t readU16(const uint8_t *value) {
@@ -446,8 +466,7 @@ String hexDigest(const uint8_t digest[32]) {
 
 bool download(const String &host, uint16_t port, const String &expected_hash,
               size_t expected_size) {
-  // This runs inside readStatus() on ddc-network. Keep the transfer buffer off
-  // its stack so nested HTTP/LittleFS calls have room while replacing an asset.
+  // Keep the transfer buffer out of the internal RAM used by networking.
   std::unique_ptr<uint8_t, decltype(&heap_caps_free)> buffer(
       static_cast<uint8_t *>(heap_caps_malloc(
           kDownloadBufferSize, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)),
@@ -731,7 +750,7 @@ bool adoptSdStorage() {
   using_sd = true;
   xSemaphoreGive(storage_mutex);
 
-  if (validHash(hash)) {
+  if (validHash(hash) && !storage->exists(kPackagePath) && !storage->exists(kPreviousPath)) {
     const bool copied = copyFile(LittleFS, *storage, kPackagePath, kTemporaryPath) &&
                         validatePackage(*storage, kTemporaryPath);
     if (copied) {
@@ -812,6 +831,9 @@ bool begin() {
                   static_cast<unsigned>(LittleFS.totalBytes() / 1024));
     Serial.println("TF card not detected; power-cycle with the card inserted");
   }
+  if (!restorePrevious()) return false;
+  storage->remove(kTemporaryPath);
+  storage->remove(kPreviousHash);
   filesystem_ready = true;
   File hash_file = storage->open(kHashPath, "r");
   installed_hash = hash_file ? hash_file.readString() : "";
@@ -823,6 +845,7 @@ bool begin() {
     storage->remove(kPackagePath);
     storage->remove(kHashPath);
   }
+  updateReplacementLimit();
   if (using_sd) clearSdStatusLed();
   return true;
 }
@@ -898,7 +921,7 @@ const char *storageKind() {
 }
 
 size_t packageLimit() {
-  return maxPackageSize();
+  return replacement_limit.load();
 }
 
 void refresh() {
@@ -1016,7 +1039,7 @@ void refresh() {
 bool sync(const String &host, uint16_t port, const String &sha256,
           size_t size) {
   if (!filesystem_ready || host.isEmpty()) return false;
-  if (sha256.isEmpty() || size == 0) {
+  if (sha256.isEmpty() && size == 0) {
     if (currentHash().isEmpty()) return true;
     if (sync_in_progress.exchange(true)) return false;
     xSemaphoreTake(storage_mutex, portMAX_DELAY);
@@ -1024,6 +1047,7 @@ bool sync(const String &host, uint16_t port, const String &sha256,
     storage->remove(kPackagePath);
     storage->remove(kHashPath);
     installed_hash = "";
+    updateReplacementLimit();
     asset_revision.fetch_add(1);
     if (using_sd) clearSdStatusLed();
     xSemaphoreGive(storage_mutex);
@@ -1039,6 +1063,16 @@ bool sync(const String &host, uint16_t port, const String &sha256,
   }
   if (currentHash() == sha256) return true;
   if (sync_in_progress.exchange(true)) return false;
+
+  xSemaphoreTake(storage_mutex, portMAX_DELAY);
+  const size_t limit = updateReplacementLimit();
+  xSemaphoreGive(storage_mutex);
+  if (size > limit) {
+    Serial.printf("WALLPAPER_SYNC,rejected=space,size=%u,limit=%u\n",
+                  static_cast<unsigned>(size), static_cast<unsigned>(limit));
+    sync_in_progress.store(false);
+    return false;
+  }
 
   // LittleFS reads become unreliable when a long-lived playback handle and a
   // package download/validation run concurrently. Pause on the last complete
@@ -1057,49 +1091,30 @@ bool sync(const String &host, uint16_t port, const String &sha256,
     return false;
   };
 
-  storage->remove(kTemporaryPath);
-  // Preserve the old package when there is room for an atomic replacement;
-  // otherwise release it before downloading the new version.
-  if (storageTotalBytes() - storageUsedBytes() < size + 4096) {
-    xSemaphoreTake(storage_mutex, portMAX_DELAY);
-    closePlaybackFileLocked();
-    storage->remove(kPackagePath);
-    storage->remove(kHashPath);
-    installed_hash = "";
-    asset_revision.fetch_add(1);
-    xSemaphoreGive(storage_mutex);
-  }
-  if (storageTotalBytes() - storageUsedBytes() < size + 4096) {
-    Serial.printf("WALLPAPER_SYNC,rejected=space,size=%u,free=%llu,storage=%s\n",
-                  static_cast<unsigned>(size),
-                  static_cast<unsigned long long>(storageTotalBytes() - storageUsedBytes()),
-                  storageKind());
-    return fail();
-  }
+  Serial.printf("WALLPAPER_SYNC,start,size=%u\n", static_cast<unsigned>(size));
   if (!download(host, port, sha256, size) ||
       !validatePackage(*storage, kTemporaryPath)) {
     return fail();
   }
   xSemaphoreTake(storage_mutex, portMAX_DELAY);
   closePlaybackFileLocked();
-  storage->remove(kPackagePath);
-  const bool renamed = storage->rename(kTemporaryPath, kPackagePath);
-  bool committed = false;
-  if (renamed) {
-    File hash_file = storage->open(kHashPath, "w");
-    if (hash_file) {
-      hash_file.print(sha256);
-      hash_file.close();
-      installed_hash = sha256;
-      committed = true;
-    }
-  }
-  if (!committed) {
-    storage->remove(kTemporaryPath);
+  const bool had_previous = !installed_hash.isEmpty();
+  const bool staged = !had_previous ||
+      (writeHash(kPreviousHash, installed_hash) && storage->rename(kPackagePath, kPreviousPath));
+  bool committed = staged && storage->rename(kTemporaryPath, kPackagePath) &&
+                   writeHash(kHashPath, sha256);
+  if (committed && had_previous) committed = storage->remove(kPreviousPath);
+  if (committed) {
+    installed_hash = sha256;
+    storage->remove(kPreviousHash);
+  } else if (!restorePrevious()) {
+    filesystem_ready = false;
+  } else if (!had_previous) {
     storage->remove(kPackagePath);
     storage->remove(kHashPath);
-    installed_hash = "";
   }
+  storage->remove(kTemporaryPath);
+  updateReplacementLimit();
   asset_revision.fetch_add(1);
   if (using_sd) clearSdStatusLed();
   xSemaphoreGive(storage_mutex);

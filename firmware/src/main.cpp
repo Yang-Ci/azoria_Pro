@@ -252,19 +252,25 @@ void logMemory(const char *stage) {
 }
 
 void touchRead(lv_indev_drv_t *, lv_indev_data_t *data) {
-  static bool wake_contact_consumed=false;
+  static TouchContactFilter wake_filter;
+  static bool wake_contact_consumed = false;
   Board::TouchPoint point{};
   const int count = Board::readTouches(&point, 1);
   if (DisplayControl::screenSleeping()) {
-    if(count>0){DisplayControl::wakeScreenTemporarily();wake_contact_consumed=true;}
+    if (wake_filter.update(count, point)) {
+      DisplayControl::wakeScreenTemporarily();
+      wake_contact_consumed = true;
+    }
     touch_filter.reset();
     data->state = LV_INDEV_STATE_REL;
     return;
   }
-  if(wake_contact_consumed){
-    if(count==0)wake_contact_consumed=false;
-    touch_filter.reset();data->state=LV_INDEV_STATE_REL;return;
+  if (wake_contact_consumed) {
+    wake_contact_consumed = wake_filter.update(count, point);
+    data->state = LV_INDEV_STATE_REL;
+    return;
   }
+  wake_filter.reset();
   if (touch_filter.update(count, point)) {
     DisplayControl::noteInteraction();
     data->state = LV_INDEV_STATE_PR;
@@ -342,22 +348,7 @@ void beginWiFi(const DeviceConfig &config) {
   WiFi.mode(WIFI_STA);
   WiFi.setAutoReconnect(true);
   WiFi.begin(config.ssid.c_str(), config.password.c_str());
-  Serial.printf("Connecting to %s", config.ssid.c_str());
-}
-
-bool waitForWiFi() {
-  uint32_t started = millis();
-  while (WiFi.status() != WL_CONNECTED && millis() - started < 20000) {
-    lv_timer_handler();
-    delay(20);
-    if ((millis() / 500) % 2 == 0) Serial.print(".");
-  }
-  Serial.println();
-  if (WiFi.status() == WL_CONNECTED) {
-    Serial.printf("Wi-Fi ready: %s\n", WiFi.localIP().toString().c_str());
-    return true;
-  }
-  return false;
+  Serial.printf("Connecting to %s\n", config.ssid.c_str());
 }
 
 void startProvisioning() {
@@ -416,15 +407,7 @@ void setup() {
   if (!have_saved_config) {
     Serial.println("BLE-only mode: waiting for Desktop connection");
   } else {
-    if (waitForWiFi()) {
-      logMemory("network-ready");
-    } else {
-      // Keep the saved station credentials and recover automatically if the
-      // router was merely unavailable during boot. USB provisioning remains
-      // available in parallel if the saved credentials really are wrong.
-      Serial.println("Wi-Fi unavailable; retrying saved network in background");
-      next_wifi_retry = millis() + kWiFiRetryIntervalMs;
-    }
+    next_wifi_retry = millis() + kWiFiRetryIntervalMs;
   }
   next_runtime_diagnostics = millis() + kRuntimeDiagnosticIntervalMs;
 }
@@ -437,7 +420,7 @@ void loop() {
   display_full_redraw_pending |= DisplayControl::takeFullRedrawRequest();
   usbProvisioningLoop();
   if (have_saved_config) {
-    if (WiFi.status() == WL_CONNECTED) {
+    if (usbWiFiBusy() || WiFi.status() == WL_CONNECTED) {
       next_wifi_retry = millis() + kWiFiRetryIntervalMs;
     } else if (static_cast<int32_t>(millis() - next_wifi_retry) >= 0) {
       Serial.println("Retrying saved Wi-Fi network");
