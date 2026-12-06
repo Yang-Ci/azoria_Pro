@@ -60,11 +60,17 @@ export function nextDisplayWake(plan: DisplaySchedule, now = new Date()): Date |
   return candidates.sort((a, b) => +a - +b)[0] ?? null
 }
 
-export function latestDisplayEndToday(plan: DisplaySchedule, now: Date): number | null {
-  const ends = plan.week[now.getDay()]!.flatMap(p => {
-    const at = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, p.endMinutes)
-    return +at <= +now && !displayScheduleOn(plan, at) ? [+at] : []
-  })
+export function latestDisplayEnd(plan: DisplaySchedule, now: Date): number | null {
+  // An off interval can span midnight and several days without an on period.
+  // Keep the same boundary so a promised activity delay survives those dates.
+  const ends: number[] = []
+  for (let offset = 0; offset <= 7; offset++) {
+    const date = new Date(now.getFullYear(), now.getMonth(), now.getDate() - offset)
+    for (const period of plan.week[date.getDay()]!) {
+      const at = new Date(date); at.setMinutes(period.endMinutes)
+      if (+at <= +now && !displayScheduleOn(plan, at)) ends.push(+at)
+    }
+  }
   return ends.length ? Math.max(...ends) : null
 }
 export function displayScheduleOn(plan: DisplaySchedule, now = new Date()): boolean {

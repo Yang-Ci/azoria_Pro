@@ -1,7 +1,7 @@
 import { readFile } from "node:fs/promises"
 import path from "node:path"
 import type { DisplaySchedule, DisplayScheduleUpdate, ExternalPowerAction, ExternalPowerState, TouchBacklightState } from "../shared/contracts"
-import { latestDisplayEndToday, defaultDisplaySchedule, displayScheduleOn, displaySchedulePaused, nextDisplayChange, nextDisplayWake, updateDisplaySchedule, validateDisplaySchedule } from "../shared/display-schedule"
+import { latestDisplayEnd, defaultDisplaySchedule, displayScheduleOn, displaySchedulePaused, nextDisplayChange, nextDisplayWake, updateDisplaySchedule, validateDisplaySchedule } from "../shared/display-schedule"
 import { writeAtomicJson } from "./atomic-json"
 import { GnomeDisplayPowerBackend, type DisplayLayout, type DisplayPowerBackend } from "./external-displays"
 import type { TouchSleepManager } from "./touch-sleep"
@@ -170,9 +170,9 @@ export class DisplayPowerManager {
       await this.store({ ...this.state, manualOverride: null })
     }
     const plan = this.state.schedule
-    const periodEnd = latestDisplayEndToday(plan, now)
+    const periodEnd = latestDisplayEnd(plan, now) ?? 0
     const checkActivity = plan.enabled && !displaySchedulePaused(plan, now) && !displayScheduleOn(plan, now) &&
-      !this.state.off && !this.state.manualOverride && (plan.activityDelayMinutes ?? 0) > 0 && periodEnd !== null
+      !this.state.off && !this.state.manualOverride && (plan.activityDelayMinutes ?? 0) > 0
     if (this.state.automaticOffCheck && (!checkActivity || this.state.automaticOffCheck.periodEnd !== periodEnd)) {
       await this.store({ ...this.state, automaticOffCheck: null })
     }
@@ -192,7 +192,7 @@ export class DisplayPowerManager {
         if (!this.activityAvailable) return
         if (idle! < 60) {
           const at = +now + delay
-          await this.store({ ...this.state, automaticOffCheck: { periodEnd: periodEnd!, at } })
+          await this.store({ ...this.state, automaticOffCheck: { periodEnd, at } })
           this.deferredUntil = at
           return
         }

@@ -181,7 +181,7 @@ test('a postponed decision survives restart, but manual off cancels it immediate
   assert.equal(JSON.parse(await readFile(path.join(f.directory, 'external-display-power.json'))).automaticOffCheck, null)
 })
 
-test('postponements expire on the next on period, a new off period, or a full off day', async t => {
+test('postponements expire on the next on period or a new off period, and activity protects full off days', async t => {
   const f = await fixture(t)
   const week = defaultDisplaySchedule().week
   week[1] = [{ startMinutes: 530, endMinutes: 720 }, { startMinutes: 725, endMinutes: 1090 }]
@@ -195,7 +195,9 @@ test('postponements expire on the next on period, a new off period, or a full of
   await f.power.sync(at(23, 18, 1))
   f.setIdle(0)
   assert.equal((await f.power.sync(at(23, 18, 10))).off, false)
-  assert.equal((await f.power.sync(at(24))).off, true, 'Friday delay cannot keep weekend screens on')
+  assert.equal((await f.power.sync(at(24))).off, false, 'recent input still protects screens on Saturday')
+  f.setIdle(60)
+  assert.equal((await f.power.sync(at(24, 0, 10))).off, true)
 })
 
 test('manual early-off wins over recent input and the countdown survives sync and restart', async t => {
@@ -224,7 +226,7 @@ test('manual early-off wins over recent input and the countdown survives sync an
   assert.equal(state.touchBacklight.awake, true)
 })
 
-test('unavailable activity data keeps screens on; weekends and manual off remain effective', async t => {
+test('unavailable activity data keeps screens on including weekends; manual off remains effective', async t => {
   const f = await fixture(t)
   await f.power.updateSchedule({ revision: 0, enabled: true, ...follow }, at(23, 17))
   f.setIdle(null)
@@ -232,7 +234,8 @@ test('unavailable activity data keeps screens on; weekends and manual off remain
   assert.equal(state.off, false)
   assert.equal(state.activityAvailable, false)
   state = await f.power.sync(at(24))
-  assert.equal(state.off, true, 'a full off day is never extended by activity')
+  assert.equal(state.off, false, 'a full off day must not treat unknown activity as inactivity')
+  assert.equal(state.activityAvailable, false)
   await f.power.control('on', at(24, 12))
   assert.equal((await f.power.control('off', at(24, 12, 1))).off, true)
 })
@@ -250,6 +253,70 @@ test('a manual restore after hours grants ten minutes then returns to activity-a
   assert.equal(state.override, null)
   f.setIdle(600)
   assert.equal((await f.power.sync(at(19, 18, 35))).off, true)
+})
+
+test('weekend manual wake keeps extending during use and sleeps once input stops', async t => {
+  const f = await fixture(t)
+  await f.power.updateSchedule({ revision: 0, enabled: true, ...follow }, at(24, 9))
+  assert.equal(f.power.snapshot(at(24, 9)).off, true)
+  let state = await f.power.control('on', at(24, 9))
+  assert.equal(state.override.until, +at(24, 9, 10))
+  for (const minute of [10, 20, 30]) {
+    f.setIdle(15)
+    state = await f.power.sync(at(24, 9, minute))
+    assert.equal(state.off, false)
+    assert.equal(state.override, null)
+    assert.equal(+new Date(state.deferredUntil), +at(24, 9, minute + 10))
+    assert.equal(state.touchBacklight.awake, true)
+  }
+  f.setIdle(60)
+  assert.equal((await f.power.sync(at(24, 9, 39))).off, false)
+  state = await f.power.sync(at(24, 9, 40))
+  assert.equal(state.off, true)
+  assert.equal(+new Date(state.touchBacklight.sleepAt), +at(24, 9, 50))
+  f.setIdle(0)
+  assert.equal((await f.power.sync(at(24, 9, 50))).off, true, 'input alone does not wake sleeping monitors')
+})
+
+test('a promised delay crosses Friday midnight and survives a weekend restart', async t => {
+  const f = await fixture(t)
+  await f.power.updateSchedule({ revision: 0, enabled: true, ...follow }, at(23, 17))
+  f.setIdle(0)
+  await f.power.sync(at(23, 23, 55))
+  f.setIdle(600)
+  const state = await f.power.sync(at(24))
+  assert.equal(state.off, false, 'midnight must not shorten a promised delay')
+  assert.equal(+new Date(state.deferredUntil), +at(24, 0, 5))
+  const saved = JSON.parse(await readFile(path.join(f.directory, 'external-display-power.json')))
+  assert.equal(saved.automaticOffCheck.periodEnd, +at(23, 18, 10))
+  let reads = 0
+  const restored = new DisplayPowerManager(f.directory, f.sleep, f.monitor, f.backend, async () => { reads++; return 60 })
+  restored.state = saved; restored.supported = true
+  assert.equal((await restored.sync(at(24, 0, 4))).off, false)
+  assert.equal(reads, 0)
+  assert.equal((await restored.sync(at(24, 0, 5))).off, true)
+  assert.equal(reads, 1)
+})
+
+test('activity protection works before the first on period and with an entirely off week', async t => {
+  for (const week of [defaultDisplaySchedule().week, Array.from({ length: 7 }, () => [])]) {
+    const f = await fixture(t)
+    f.setIdle(0)
+    let state = await f.power.updateSchedule({ revision: 0, enabled: true, week, ...follow }, at(19, 8))
+    assert.equal(state.off, false)
+    assert.equal(+new Date(state.deferredUntil), +at(19, 8, 10))
+    f.setIdle(60)
+    assert.equal((await f.power.sync(at(19, 8, 10))).off, true)
+  }
+})
+
+test('turning off activity protection preserves strict weekend shutdown', async t => {
+  const f = await fixture(t)
+  f.setIdle(0)
+  await f.power.updateSchedule({ revision: 0, enabled: true, ...follow, activityDelayMinutes: 0 }, at(24, 9))
+  assert.equal(f.power.snapshot(at(24, 9)).off, true)
+  await f.power.control('on', at(24, 9), 1)
+  assert.equal((await f.power.sync(at(24, 9, 1))).off, true)
 })
 
 test('linked backlight keeps old firmware wire windows active, including midnight and late Sunday', () => {
