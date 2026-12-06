@@ -56,6 +56,9 @@ constexpr uint32_t kRegistrationIntervalMs = 30000;
 constexpr uint32_t kBleHealthIntervalMs = 5000;
 constexpr uint32_t kIdleStatusIntervalMs = 750;
 constexpr uint32_t kRemoteTaskStackSize = 12 * 1024;
+// The transfer buffer is in PSRAM. Keep the transient worker stack below the
+// contiguous internal RAM available while the display and both radios run.
+constexpr uint32_t kWallpaperTaskStackSize = 6 * 1024;
 #ifndef AZORIA_FIRMWARE_VERSION
 #define AZORIA_FIRMWARE_VERSION "1.0.1"
 #endif
@@ -628,7 +631,7 @@ void scheduleWallpaper(const String &hash, int size) {
     busy.store(false);
     vTaskDelete(nullptr);
   };
-  if (xTaskCreate(run, "wallpaper-sync", 8192, nullptr, 1, nullptr) != pdPASS) {
+  if (xTaskCreate(run, "wallpaper-sync", kWallpaperTaskStackSize, nullptr, 1, nullptr) != pdPASS) {
     busy.store(false);
     Serial.println("WALLPAPER_SYNC,worker=unavailable");
   }

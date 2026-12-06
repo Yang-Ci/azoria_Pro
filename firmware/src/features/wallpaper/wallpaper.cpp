@@ -122,9 +122,17 @@ size_t updateReplacementLimit() {
     const size_t used = LittleFS.usedBytes();
     free = total > used ? total - used : 0;
   }
-  const size_t limit = std::min<uint64_t>(maxPackageSize(), free > 4096 ? free - 4096 : 0);
-  replacement_limit.store(limit);
-  return limit;
+  // Advertise what one wallpaper can occupy after replacing the current one.
+  // The caller separately needs the staging capacity while keeping both files.
+  const size_t maximum = maxPackageSize();
+  uint64_t reclaimable = 0;
+  if (total && !installed_hash.isEmpty()) {
+    File current = storage->open(kPackagePath, "r");
+    if (current) reclaimable = current.size();
+  }
+  const uint64_t available = free + reclaimable;
+  replacement_limit.store(std::min<uint64_t>(maximum, available > 4096 ? available - 4096 : 0));
+  return std::min<uint64_t>(maximum, free > 4096 ? free - 4096 : 0);
 }
 
 bool writeHash(const char *path, const String &hash) {
@@ -1065,19 +1073,27 @@ bool sync(const String &host, uint16_t port, const String &sha256,
   if (sync_in_progress.exchange(true)) return false;
 
   xSemaphoreTake(storage_mutex, portMAX_DELAY);
-  const size_t limit = updateReplacementLimit();
-  xSemaphoreGive(storage_mutex);
-  if (size > limit) {
+  size_t staging_limit = updateReplacementLimit();
+  if (size > staging_limit && size <= packageLimit() && !installed_hash.isEmpty()) {
+    closePlaybackFileLocked();
+    if (storage->remove(kPackagePath)) {
+      storage->remove(kHashPath);
+      installed_hash = "";
+      Serial.printf("WALLPAPER_SYNC,released=previous,size=%u\n", static_cast<unsigned>(size));
+    }
+    asset_revision.fetch_add(1);
+    staging_limit = updateReplacementLimit();
+  }
+  if (size > staging_limit) {
+    xSemaphoreGive(storage_mutex);
     Serial.printf("WALLPAPER_SYNC,rejected=space,size=%u,limit=%u\n",
-                  static_cast<unsigned>(size), static_cast<unsigned>(limit));
+                  static_cast<unsigned>(size), static_cast<unsigned>(staging_limit));
     sync_in_progress.store(false);
     return false;
   }
 
-  // LittleFS reads become unreliable when a long-lived playback handle and a
-  // package download/validation run concurrently. Pause on the last complete
-  // frame and close the handle until the replacement is committed.
-  xSemaphoreTake(storage_mutex, portMAX_DELAY);
+  // Pause playback while writing LittleFS; keep the previous package on disk
+  // until commit whenever both packages fit.
   closePlaybackFileLocked();
   xSemaphoreGive(storage_mutex);
 
