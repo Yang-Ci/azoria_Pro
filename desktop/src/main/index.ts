@@ -268,13 +268,11 @@ if (hasInstanceLock) void app.whenReady().then(async () => {
       if (tray) tray.displayBalloon({ title, content: body, iconType: "info", noSound: !sound })
       else if (Notification.isSupported()) new Notification({ title, body, silent: !sound }).show()
     },
-    setAutostart: enabled => preferencesManager.update({ ...preferencesManager.snapshot(), startAtLogin: enabled }), stopped: () => {
-    const state = island.snapshot()
-    if (!quitting && state.enabled && state.style === "daozai") {
-      void island.update({ ...state, enabled: false }).then(refreshTray).catch(() => undefined)
-      mainWindow?.webContents.send("desktop:message", "岛仔已退出；请检查是否已有独立的岛仔实例，或重新启用信息岛。")
-    }
-  } })
+    setAutostart: enabled => preferencesManager.update({ ...preferencesManager.snapshot(), startAtLogin: enabled }),
+    stopped: () => {
+      if (!quitting) logger.warn("island.native_stopped", { message: "岛仔进程已退出，已保留信息岛偏好并安排重试" })
+    },
+  })
   function refreshTray(): void {
     if (!tray) return
     const state = brightnessLink.snapshot()

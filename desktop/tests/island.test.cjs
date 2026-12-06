@@ -177,3 +177,35 @@ test('Linux native island follows the selected display and restores it after rec
   assert.throws(() => island.update({ enabled: true, displayId: 'multiple', displayIds: ['2', '2'], style: 'daozai' }), /至少选择/)
   assert.throws(() => island.update({ enabled: true, displayId: 'all', style: 'pill' }), /无效/)
 })
+
+test('a managed island exit preserves the selected state across restart, and explicit disable persists', async t => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'yangci-island-memory-'))
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  displays = [{ id: 1, label: '主屏', workArea: { x: 0, y: 0, width: 1000, height: 750 } }]
+  const create = () => {
+    const island = new IslandWindow(directory, false, { snapshot: async () => ({}) })
+    island.supported = true
+    island.nativePath = () => process.execPath
+    t.after(() => island.dispose())
+    return island
+  }
+  const first = create()
+  await first.initialize()
+  await first.update({ enabled: true, style: 'daozai', displayId: '1' })
+  const original = children.at(-1)
+  original.emit('exit', 1)
+  await new Promise(resolve => setTimeout(resolve, 1100))
+  assert.notEqual(children.at(-1), original)
+  assert.equal(first.snapshot().enabled, true)
+  first.dispose()
+  const second = create()
+  await second.initialize()
+  assert.equal(second.natives.size, 1)
+  assert.equal(second.snapshot().displayId, '1')
+  await second.update({ enabled: false, style: 'daozai', displayId: '1' })
+  second.dispose()
+  const third = create()
+  await third.initialize()
+  assert.equal(third.snapshot().enabled, false)
+  assert.equal(third.natives.size, 0)
+})

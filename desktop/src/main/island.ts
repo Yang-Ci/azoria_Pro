@@ -19,6 +19,8 @@ export class IslandWindow {
   private window?: BrowserWindow
   private natives = new Map<string, { child: ChildProcessWithoutNullStreams; geometry: string; mirror: boolean }>()
   private nativeTimer?: NodeJS.Timeout
+  private retryTimer?: NodeJS.Timeout
+  private retryDelay = 1000
   private nativePending = false
   private expanded = false
   private queue: Promise<unknown> = Promise.resolve()
@@ -63,6 +65,7 @@ export class IslandWindow {
     const next = { enabled: input.enabled, displayId: input.displayId, style: input.style, ...(input.displayId === "multiple" ? { displayIds: [...input.displayIds!] } : {}) }
     const operation = this.queue.then(async () => {
       await writeAtomicJson(this.filename, next)
+      this.cancelRetry()
       this.settings = next
       this.apply()
       return this.snapshot()
@@ -78,6 +81,7 @@ export class IslandWindow {
   }
   setExpanded(expanded: boolean): void { this.expanded = expanded; this.reposition() }
   dispose(): void {
+    this.cancelRetry()
     screen.removeListener("display-added", this.reposition)
     screen.removeListener("display-removed", this.reposition)
     screen.removeListener("display-metrics-changed", this.reposition)
@@ -116,6 +120,23 @@ export class IslandWindow {
     return dir
   }
 
+  private cancelRetry(): void {
+    clearTimeout(this.retryTimer)
+    this.retryTimer = undefined
+    this.retryDelay = 1000
+  }
+
+  private retryNative(): void {
+    if (this.retryTimer || !this.settings.enabled || this.settings.style !== "daozai") return
+    this.services?.stopped?.()
+    this.retryTimer = setTimeout(() => {
+      this.retryTimer = undefined
+      this.syncNative()
+    }, this.retryDelay)
+    this.retryTimer.unref()
+    this.retryDelay = Math.min(this.retryDelay * 2, 60000)
+  }
+
   private startNative(id: string, geometry: string, mirror: boolean): void {
     if (!this.services || !existsSync(this.nativePath())) return
     const args = ["--yangci-managed", ...(geometry ? [`--yangci-position=${geometry}`] : []), ...(mirror ? ["--yangci-mirror"] : [])]
@@ -123,7 +144,11 @@ export class IslandWindow {
     const child = spawn(this.nativePath(), args, { windowsHide: true, stdio: ["pipe", "pipe", "pipe"], env })
     this.natives.set(id, { child, geometry, mirror })
     child.stderr.resume()
-    const stopped = () => { if (this.natives.get(id)?.child === child) { this.stopNative(); this.services?.stopped?.() } }
+    const stopped = () => {
+      if (this.natives.get(id)?.child !== child) return
+      this.natives.delete(id)
+      this.retryNative()
+    }
     child.on("error", stopped)
     child.on("exit", stopped)
     child.stdin.on("error", () => undefined)
@@ -150,7 +175,7 @@ export class IslandWindow {
   }
 
   private syncNative(): void {
-    if (!this.services) return
+    if (!this.services || this.retryTimer) return
     const primary = screen.getPrimaryDisplay()
     const connected = screen.getAllDisplays()
     const chosen = this.settings.displayId === "all" ? connected : this.settings.displayId === "multiple"
@@ -171,7 +196,7 @@ export class IslandWindow {
     try {
       for (const display of wanted) if (!this.natives.has(display.id)) this.startNative(display.id, display.geometry, display.mirror)
     } catch {
-      this.stopNative(); this.services.stopped?.(); return
+      this.retryNative(); return
     }
     if (this.natives.size && !this.nativeTimer) { void this.publishNative(); this.nativeTimer = setInterval(() => void this.publishNative(), 2000); this.nativeTimer.unref() }
     else if (this.natives.size) void this.publishNative()
