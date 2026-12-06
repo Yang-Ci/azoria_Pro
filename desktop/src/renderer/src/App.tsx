@@ -207,10 +207,6 @@ export default function App() {
     try { setLanDevices(await window.azoria.device.listLan()) }
     catch { /* Preserve the last known device until its main-process lease expires. */ }
   }, [])
-  const refreshDiagnostics = useCallback(async () => {
-    try { setDiagnostics(await window.azoria.diagnostics.report()) }
-    catch { setDiagnostics(null) }
-  }, [])
   useEffect(() => {
     if (!initializedRef.current) {
       initializedRef.current = true
@@ -224,10 +220,30 @@ export default function App() {
     }, 2000)
     const connectionTimer = window.setInterval(() => { if (!editingRef.current && pendingCountRef.current === 0) void refresh() }, 30000)
     const lanTimer = window.setInterval(() => void refreshLan(), 2000)
-    const diagnosticsTimer = window.setInterval(() => void refreshDiagnostics(), 2000)
-    void refreshDiagnostics()
-    return () => { window.clearInterval(statusTimer); window.clearInterval(connectionTimer); window.clearInterval(lanTimer); window.clearInterval(diagnosticsTimer) }
-  }, [refresh, refreshDisplays, detectUsb, discoverLan, refreshLan, refreshSnapshot, refreshDiagnostics])
+    return () => { window.clearInterval(statusTimer); window.clearInterval(connectionTimer); window.clearInterval(lanTimer) }
+  }, [refresh, refreshDisplays, detectUsb, discoverLan, refreshLan, refreshSnapshot])
+
+  useEffect(() => {
+    if (tab !== "diagnostics") return
+    let active = true, reading = false
+    const refresh = async () => {
+      if (document.hidden || reading) return
+      reading = true
+      try {
+        const report = await window.azoria.diagnostics.report()
+        if (active) setDiagnostics(report)
+      } catch { if (active) setDiagnostics(null) }
+      finally { reading = false }
+    }
+    void refresh()
+    const timer = window.setInterval(refresh, 2000)
+    document.addEventListener("visibilitychange", refresh)
+    return () => {
+      active = false
+      window.clearInterval(timer)
+      document.removeEventListener("visibilitychange", refresh)
+    }
+  }, [tab])
 
   useEffect(() => {
     if (tab === "touch") void detectUsb()

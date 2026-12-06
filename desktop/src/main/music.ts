@@ -291,12 +291,33 @@ async function fromQqMusic(track: MusicTrack): Promise<CachedLyrics | null> {
   }
 }
 
+// Cover art can contain an inline image. Keep fewer covers than text entries.
+class TrackCache<T> extends Map<string, T> {
+  constructor(private readonly capacity: number) { super() }
+
+  override get(key: string): T | undefined {
+    const value = super.get(key)
+    if (value !== undefined) {
+      this.delete(key)
+      super.set(key, value)
+    }
+    return value
+  }
+
+  override set(key: string, value: T): this {
+    this.delete(key)
+    super.set(key, value)
+    if (this.size > this.capacity) this.delete(this.keys().next().value!)
+    return this
+  }
+}
+
 export class MusicManager {
-  private cache = new Map<string, CachedLyrics>()
+  private cache = new TrackCache<CachedLyrics>(128)
   private clock?: PlaybackClock
   private lastTrack?: MusicTrack
   private unknownSince?: number
-  private artwork = new Map<string, ArtworkCache>()
+  private artwork = new TrackCache<ArtworkCache>(12)
   private latestSnapshot: MusicSnapshot = { available: false, track: null, provider: null, lines: [], plainText: "", message: "正在检测音乐播放器", syncReady: false }
   private pollTimer?: NodeJS.Timeout
   private pollInFlight = false
@@ -304,10 +325,10 @@ export class MusicManager {
   private readonly timeline: MusicPlaybackTimeline
   private readonly artworkRequests = new Map<string, Promise<void>>()
   private readonly lyricRequests = new Map<string, Promise<void>>()
-  private readonly lyricRetryAt = new Map<string, number>()
-  private readonly catalog = new Map<string, CatalogMetadata>()
+  private readonly lyricRetryAt = new TrackCache<number>(128)
+  private readonly catalog = new TrackCache<CatalogMetadata>(12)
   private readonly catalogRequests = new Map<string, Promise<void>>()
-  private readonly catalogRetryAt = new Map<string, number>()
+  private readonly catalogRetryAt = new TrackCache<number>(128)
 
   constructor(private readonly sidecarBinary: string, private readonly time: PlaybackTimeSource = playbackTime) {
     this.timeline = new MusicPlaybackTimeline(time)

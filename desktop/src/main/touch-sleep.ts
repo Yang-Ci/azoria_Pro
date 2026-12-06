@@ -1,4 +1,5 @@
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises"
+import { mkdir, readFile } from "node:fs/promises"
+import { writeAtomicJson } from "./atomic-json"
 import path from "node:path"
 import type { TouchSleepSettings, TouchSleepUpdate } from "../shared/contracts"
 import { allSleepWeekdays, isTouchSleepActive, sleepResumeDate, validSleepWeekdays } from "../shared/touch-sleep"
@@ -19,6 +20,7 @@ function validMinutes(value: unknown): value is number {
 
 export class TouchSleepManager {
   private readonly settingsPath: string
+  private saves: Promise<void> = Promise.resolve()
   private current: TouchSleepUpdate = { ...defaultSettings }
 
   constructor(private readonly directory: string) {
@@ -62,7 +64,13 @@ export class TouchSleepManager {
     return value as string | null
   }
 
-  async update(input: TouchSleepUpdate, now = new Date()): Promise<TouchSleepSettings> {
+  update(input: TouchSleepUpdate, now = new Date()): Promise<TouchSleepSettings> {
+    const next = this.saves.then(() => this.save(input, now))
+    this.saves = next.then(() => undefined, () => undefined)
+    return next
+  }
+
+  private async save(input: TouchSleepUpdate, now = new Date()): Promise<TouchSleepSettings> {
     if (!input || typeof input.enabled !== "boolean" || !validMinutes(input.startMinutes) ||
         !validMinutes(input.endMinutes) || input.startMinutes === input.endMinutes) {
       throw new Error("开始和结束时间必须是不同的有效时间")
@@ -77,9 +85,7 @@ export class TouchSleepManager {
     if (next.resumeDate && next.resumeDate !== this.current.resumeDate && sleepResumeDate(next.resumeDate)! <= now) {
       throw new Error("恢复日期请选择明天或以后的日期")
     }
-    const temporaryPath = `${this.settingsPath}.tmp`
-    await writeFile(temporaryPath, JSON.stringify(next, null, 2), { mode: 0o600 })
-    await rename(temporaryPath, this.settingsPath)
+    await writeAtomicJson(this.settingsPath, next)
     this.current = next
     return this.settings(now)
   }

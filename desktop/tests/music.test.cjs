@@ -473,3 +473,13 @@ test('publishes the surrounding lyric lines for Touch', () => {
   assert.equal(status.musicPositionMs, 1500)
   assert.equal(status.musicDurationMs, 3000)
 })
+
+test('the cover cache evicts the least recently used track', () => {
+  const covers = createManager('unused').artwork
+  for (let i = 0; i < 12; i++) covers.set('track' + i, { url: 'cover' + i, checkedAt: i })
+  covers.get('track0')
+  covers.set('track12', { url: 'cover12', checkedAt: 12 })
+  assert.equal(covers.size, 12)
+  assert.equal(covers.get('track0').url, 'cover0')
+  assert.equal(covers.has('track1'), false)
+})

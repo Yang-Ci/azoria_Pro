@@ -554,7 +554,7 @@ export interface DesktopApi {
     sign(message: string): Promise<string>
   }
   diagnostics: {
-    report(): Promise<DiagnosticsReport>
+    report(): Promise<DiagnosticsReport | null>
   }
   power: {
     mode(): Promise<PowerMode>

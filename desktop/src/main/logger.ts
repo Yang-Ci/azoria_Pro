@@ -1,4 +1,4 @@
-import { appendFile, mkdir, readFile, rename, stat, unlink } from "node:fs/promises"
+import { appendFile, mkdir, open, rename, stat, unlink } from "node:fs/promises"
 import { homedir } from "node:os"
 import path from "node:path"
 import type { DiagnosticRecord } from "../shared/contracts"
@@ -11,6 +11,7 @@ type LogLevel = "info" | "warn" | "error"
 
 export class LocalLogger {
   private readonly file: string
+  private recent?: { stamp: string; limit: number; records: DiagnosticRecord[] }
   private queue: Promise<void> = Promise.resolve()
 
   constructor(private readonly directory: string) {
@@ -40,11 +41,31 @@ export class LocalLogger {
 
   async readRecent(limit = 200): Promise<DiagnosticRecord[]> {
     await this.queue
-    let content = ""
-    try { content = await readFile(this.file, { encoding: "utf8" }) }
-    catch { return [] }
-    const lines = content.split("\n").filter(Boolean).slice(-limit)
-    return lines.flatMap((line): DiagnosticRecord[] => {
+    if (limit <= 0) return []
+    const file = await open(this.file, "r").catch(() => null)
+    if (!file) return []
+    let content: string
+    let stamp: string
+    try {
+      const info = await file.stat()
+      stamp = [info.ino, info.size, info.mtimeMs].join("/")
+      if (this.recent?.stamp === stamp && this.recent.limit === limit) return this.recent.records.slice()
+      let offset = info.size
+      let newlines = 0
+      const chunks: Buffer[] = []
+      while (offset > 0 && newlines <= limit) {
+        const size = Math.min(offset, 16384)
+        offset -= size
+        const buffer = Buffer.alloc(size)
+        const { bytesRead } = await file.read(buffer, 0, size, offset)
+        const chunk = buffer.subarray(0, bytesRead)
+        chunks.push(chunk)
+        for (const byte of chunk) if (byte === 10) newlines++
+      }
+      content = Buffer.concat(chunks.reverse()).toString("utf8")
+    } catch { return [] }
+    finally { await file.close() }
+    const records = content.split("\n").filter(Boolean).slice(-limit).flatMap((line): DiagnosticRecord[] => {
       let parsed: Record<string, unknown>
       try { parsed = JSON.parse(line) as Record<string, unknown> }
       catch { return [] }
@@ -66,6 +87,8 @@ export class LocalLogger {
       }
       return [record]
     })
+    this.recent = { stamp, limit, records }
+    return records.slice()
   }
 
   private write(level: LogLevel, event: string, fields: LogFields): void {

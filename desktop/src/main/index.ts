@@ -138,7 +138,13 @@ function createWindow(): BrowserWindow {
 }
 
 if (hasInstanceLock) void app.whenReady().then(async () => {
-  const config = await loadConfig(app.getPath("userData"))
+  let config
+  try { config = await loadConfig(app.getPath("userData")) }
+  catch (error) {
+    dialog.showErrorBox("YangCi 无法加载本机配置", error instanceof Error ? error.message : String(error))
+    app.quit()
+    return
+  }
   app.setAppLogsPath()
   const logger = new LocalLogger(app.getPath("logs"))
   await logger.initialize().catch(() => undefined)
@@ -427,7 +433,10 @@ if (hasInstanceLock) void app.whenReady().then(async () => {
     if (typeof message !== "string" || message.length > 512) throw new Error("签名消息无效")
     return createHmac("sha256", config.token).update(message).digest("hex").slice(0, 16)
   })
-  ipcMain.handle("diagnostics:report", () => diagnostics.report())
+  ipcMain.handle("diagnostics:report", (event) => {
+    const window = BrowserWindow.fromWebContents(event.sender)
+    return window?.isVisible() && !window.isMinimized() ? diagnostics.report() : null
+  })
   ipcMain.handle("music:snapshot", () => music.snapshot())
   ipcMain.handle("music:calibrate", (_event, positionMs: number) => music.calibrate(positionMs))
   ipcMain.handle("music:control", (_event, request) => music.control(request))

@@ -15,7 +15,7 @@ function fixture(battery, mode = 'balanced', failure = false) {
     return { stdout: file === '/usr/bin/python3' ? JSON.stringify(battery) : mode, stderr: '' }
   }
   compiled.require = name => name === 'node:child_process' ? { execFile } : require(name)
-  compiled._compile(transformSync(readFileSync(filename, 'utf8'), { loader: 'ts', format: 'cjs' }).code, filename)
+  compiled._compile(transformSync(readFileSync(filename, 'utf8'), { loader: 'ts', format: 'cjs', define: { 'process.platform': '"linux"' } }).code, filename)
   return { service: new compiled.exports.PowerDataService(), calls }
 }
 test('power data uses system values, keeps unavailable Bluetooth battery null, and deduplicates requests', async () => {

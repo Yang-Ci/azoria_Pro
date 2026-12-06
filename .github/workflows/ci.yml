@@ -19,6 +19,8 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run typecheck
+      - run: node --test desktop/tests/*.test.cjs
+      - run: npm run usage:test
       - run: npm run desktop:build
 
   sidecar:

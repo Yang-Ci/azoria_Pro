@@ -75,7 +75,8 @@ test('invalid dates/days and failed writes preserve the last saved schedule', as
   for (const weekdays of [[],[1,1],[-1],[7],['1'],null]) await assert.rejects(manager.update({...plan,weekdays},at(14)),/星期|选择/)
   for (const resumeDate of ['2026-02-30','2026-13-01','2026-10-14','2026-10-13','not-a-date']) await assert.rejects(manager.update({...plan,resumeDate},at(14,12)),/日期/)
   assert.deepEqual(manager.settings(at(14)).weekdays,plan.weekdays)
-  await mkdir(path.join(directory,'touch-sleep.json.tmp'))
+  await rm(path.join(directory,'touch-sleep.json'))
+  await mkdir(path.join(directory,'touch-sleep.json'))
   await assert.rejects(manager.update({...plan,weekdays:[6]},at(14)))
   assert.deepEqual(manager.settings(at(14)).weekdays,plan.weekdays)
 })
@@ -132,4 +133,13 @@ test('linked external screens restore on excluded days or holiday pause while ma
   await power.control('on',at(16,23))
   assert.equal((await power.sync(at(16,23))).off,false)
   assert.deepEqual(calls.slice(0,4),['off','on','off','on'])
+})
+
+test('concurrent saves apply in order and the persisted plan matches the final result', async t => {
+  const { manager, directory } = await fixture(t)
+  const results = await Promise.all(Array.from({ length: 40 }, (_, i) => manager.update({ ...plan, startMinutes: 1300 + i }, at(14))))
+  assert.deepEqual(results.map(r => r.startMinutes), Array.from({ length: 40 }, (_, i) => 1300 + i))
+  const restarted = new TouchSleepManager(directory)
+  await restarted.initialize()
+  assert.deepEqual(restarted.settings(at(14)), results.at(-1))
 })

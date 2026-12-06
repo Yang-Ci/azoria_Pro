@@ -33,6 +33,8 @@ export class DisplayPowerManager {
   private timer?: NodeJS.Timeout
   private stopWatching?: () => void
   private topologySync?: Promise<ExternalPowerState>
+  private pendingSync?: Promise<ExternalPowerState>
+  private controlGeneration = 0
   private queue: Promise<unknown> = Promise.resolve()
   constructor(directory: string, private readonly sleep: TouchSleepManager, private readonly monitor: MonitorController,
     private readonly backend: DisplayPowerBackend = new GnomeDisplayPowerBackend(),
@@ -211,7 +213,21 @@ export class DisplayPowerManager {
     else if (this.state.off && this.state.reason === "schedule" && (!active || !this.state.linked)) await this.on(false, now)
     else if (this.state.off) await this.maintainOff(capturedLayout)
   }
-  sync(now = new Date()): Promise<ExternalPowerState> { return this.perform(() => this.syncNow(now), now) }
+  sync(at?: Date): Promise<ExternalPowerState> {
+    if (this.pendingSync) return this.pendingSync
+    const generation = this.controlGeneration
+    const pending = this.serial(async () => {
+      const now = at ?? new Date()
+      if (generation === this.controlGeneration) {
+        await this.runOperation(() => this.syncNow(now))
+      }
+      return this.snapshot(now)
+    })
+    this.pendingSync = pending
+    const clear = () => { if (this.pendingSync === pending) this.pendingSync = undefined }
+    void pending.then(clear, clear)
+    return pending
+  }
   control(action: ExternalPowerAction, now = new Date(), holdMinutes = 0): Promise<ExternalPowerState> {
     if (!["off", "on", "link-on", "link-off", "auto"].includes(action) || !Number.isInteger(holdMinutes) || holdMinutes < -1 || holdMinutes > 10080) return Promise.reject(new Error("外接屏电源命令无效"))
     return this.perform(async () => {
@@ -247,11 +263,21 @@ export class DisplayPowerManager {
     }, now)
   }
   private perform(work: () => Promise<void>, now: Date): Promise<ExternalPowerState> {
+    this.controlGeneration++
+    this.pendingSync = undefined
     return this.serial(async () => {
-      this.busy = true; this.error = null
-      try { await work(); return this.snapshot(now) }
-      catch (error) { this.error = error instanceof Error ? error.message : "外接屏电源控制失败"; throw error }
-      finally { this.busy = false }
-    }).then(() => this.snapshot(now))
+      await this.runOperation(work)
+      return this.snapshot(now)
+    })
+  }
+
+  private async runOperation(work: () => Promise<void>): Promise<void> {
+    this.busy = true
+    this.error = null
+    try { await work() }
+    catch (error) {
+      this.error = error instanceof Error ? error.message : "外接屏电源控制失败"
+      throw error
+    } finally { this.busy = false }
   }
 }

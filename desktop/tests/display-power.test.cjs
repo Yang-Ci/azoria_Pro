@@ -190,3 +190,23 @@ test('power transitions suspend monitor polling and a successful rollback resume
   await assert.rejects(f.manager.control('off'), /Display configuration failed/)
   assert.deepEqual(polling, [true, false, true, false])
 })
+
+test('manual controls bypass queued checks and repeated ticks share one in-flight capture', async t => {
+  const f = await fixture(t)
+  let release, started
+  const entered = new Promise(resolve => { started = resolve })
+  const gate = new Promise(resolve => { release = resolve })
+  let reads = 0
+  f.backend.capture = async () => { reads++; started(); await gate; return f.layout }
+  const slow = f.manager.sync()
+  await entered
+  const ticks = Array.from({ length: 6 }, () => f.manager.sync())
+  const firstWake = f.manager.control('on')
+  const queued = f.manager.sync()
+  const secondWake = f.manager.control('on')
+  release()
+  await Promise.all([slow, ...ticks, firstWake, queued, secondWake])
+  assert.equal(reads, 1)
+  await f.manager.sync()
+  assert.equal(reads, 2)
+})
