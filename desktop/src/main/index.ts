@@ -221,7 +221,7 @@ if (hasInstanceLock) void app.whenReady().then(async () => {
   const touchUsage = new TouchUsageService(codexQuota, usageProviders, apiUsage)
   touchUsage.start()
   app.once("before-quit", () => touchUsage.stop())
-  const lan = new LanController(config.desktopId, monitor, wallpaper, music, touchSleep, touchUsage, computer, brightnessLink, touchRotation, displayPower, powerData)
+  const lan = new LanController(config.desktopId, monitor, wallpaper, music, touchSleep, touchUsage, computer, brightnessLink, touchRotation, displayPower, powerData, sharedDisplays)
   const devices = new TouchManager(config.token)
   const diagnostics = new DiagnosticsController(logger, monitor, lan)
 

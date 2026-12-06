@@ -8,6 +8,7 @@ import { writeAtomicJson } from "./atomic-json"
 
 type Recovery = { displayId: string; connector: string; original: DisplayLayout; suspended: DisplayLayout }
 const inputs = ["dp1", "hdmi1", "hdmi2", "usbc"]
+const hostIcons: Partial<Record<NodeJS.Platform, string>> = { linux: "l", win32: "w", darwin: "m" }
 type LearnedInput = { displayId: string; input: InputSource; signature: string }
 
 function settings(value: SharedDisplaySettings): SharedDisplaySettings {
@@ -134,6 +135,7 @@ export class SharedDisplayManager {
   private syncing?: Promise<void>
   private timer?: NodeJS.Timeout
   private stopInputListener?: () => void
+  private readonly observedInputs = new Map<string, LearnedInput>()
   private observationPending = false
   private lastObservationAt = 0
   private readonly filename: string
@@ -166,6 +168,25 @@ export class SharedDisplayManager {
       learnedInputs: this.learned.filter(item => item.signature === this.signature(item.displayId)).map(({ displayId, input }) => ({ displayId, input })), error: this.error })
   }
 
+  // Unknown ports are omitted from the Touch's accumulated map ('-' on the wire).
+  touchInputIcons(): string {
+    const icons = ["-", "-", "-", "-"]
+    const os = hostIcons[process.platform]
+    const shared = this.snapshot()
+    for (const target of this.monitor.controlState().targets) {
+      const index = inputs.indexOf(target.input)
+      if (index < 0 || !target.displayId) continue
+      const mapping = shared.enabled && shared.displays.find(item => item.displayId === target.displayId)
+      const mappedInput = mapping && (mapping.input === "auto"
+        ? shared.learnedInputs.find(item => item.displayId === target.displayId)?.input : mapping.input)
+      const observed = this.observedInputs.get(target.displayId)
+      const observedInput = observed && observed.signature === this.signature(target.displayId) ? observed.input : undefined
+      if (os && (mappedInput || observedInput) === target.input) icons[index] = os
+      else if (!mapping && this.monitor.isDirectDisplayTarget(target)) icons[index] = "d"
+    }
+    return icons.join("")
+  }
+
   start(): void {
     if (this.timer) return
     this.stopInputListener = this.monitor.onInputChange(() => { void this.sync() })
@@ -188,7 +209,7 @@ export class SharedDisplayManager {
     this.observationPending = true
     this.lastObservationAt = Date.now()
     return this.serial(async () => {
-      if (!this.supported || !this.state.enabled || this.powerOff()) return
+      if (this.powerOff()) return
       const displays = this.monitor.displaySummaries()
       const matching = point.displayName === undefined ? [] : displays.filter(display =>
         [display.model?.trim(), display.name.trim()].some(name => name && name.toLowerCase() === point.displayName!.trim().toLowerCase()))
@@ -197,7 +218,16 @@ export class SharedDisplayManager {
       if (point.displayName !== undefined && matching.length !== 1) return
       const candidates = this.state.displays.filter(mapping => mapping.input === "auto" &&
         (point.displayName === undefined || matching[0]!.id === mapping.displayId))
-      if (!candidates.length) return
+      // Icon learning also works without GNOME display handoff. Only a click
+      // on a uniquely identified external display can confirm this host's port.
+      if (!this.supported || !this.state.enabled || !candidates.length) {
+        const display = matching[0]
+        if (matching.length === 1 && display && display.transport !== "internal-panel") {
+          const input = await this.monitor.readDisplayInput(display.id, true)
+          if (input) this.observedInputs.set(display.id, { displayId: display.id, input, signature: this.signature(display.id) })
+        }
+        return
+      }
       const layout = await this.backend.capture()
       for (const mapping of candidates) {
         const connector = osConnector(layout, displays.find(item => item.id === mapping.displayId)?.connector)

@@ -1,4 +1,5 @@
 #include "features/display_control/screen.h"
+#include "features/display_control/input_icons.h"
 
 #include <Arduino.h>
 #include <Preferences.h>
@@ -1285,12 +1286,22 @@ void createBacklightPanel(lv_obj_t *parent) {
 
 }
 
+struct InputGlyph {
+  const lv_img_dsc_t *image;
+  int x, y;
+};
+
+InputGlyph inputGlyph(char kind) {
+  switch (kind) {
+    case 'w': return {&icon_windows_36, 39, 23};
+    case 'm': return {&icon_apple_36, 39, 22};
+    case 'l': return {&icon_linux_40, 37, 20};
+    default: return {&icon_tv_active_48, 30, 12};
+  }
+}
+
 lv_obj_t *createInputButton(lv_obj_t *parent, int index, int slot) {
   lv_obj_t *button = lv_btn_create(parent);
-  // The exported 36x36 assets contain different transparent side bearings.
-  // Position their visible glyphs on the same optical center, rather than
-  // aligning the image frame's top-left corner.
-  constexpr int kInputIconX = 39;
   lv_obj_set_pos(button, slot * kInputStride, 0);
   lv_obj_set_size(button, kInputButtonWidth, kInputButtonHeight);
   bool selected = index == active_input;
@@ -1312,27 +1323,9 @@ lv_obj_t *createInputButton(lv_obj_t *parent, int index, int slot) {
   lv_obj_add_event_cb(button, inputGesture, LV_EVENT_GESTURE, nullptr);
   lv_obj_add_event_cb(button, screenGesture, LV_EVENT_GESTURE, nullptr);
 
-  if (index == 4) {
-    input_icons[index] = createUiImage(button, &icon_tv_active_48,
-                                          30, 12,
-                                          color(selected ? 0x050505 : 0xEBF4FF));
-  } else if (index == 3) {
-    input_icons[index] = createUiImage(button, &icon_apple_36,
-                                          kInputIconX, 22,
-                                          color(selected ? 0x050505 : 0xEBF4FF));
-  } else if (index == 1) {
-    input_icons[index] = createUiImage(button, &icon_windows_36,
-                                          kInputIconX, 24,
-                                          color(selected ? 0x050505 : 0xEBF4FF));
-  } else if (index == 0) {
-    input_icons[index] = createUiImage(button, &icon_windows_36,
-                                          kInputIconX, 23,
-                                          color(selected ? 0x050505 : 0xEBF4FF));
-  } else {
-    input_icons[index] = createUiImage(button, &icon_linux_40,
-                                          kInputIconX - 2, 20,
-                                          color(selected ? 0x050505 : 0xEBF4FF));
-  }
+  const InputGlyph glyph = inputGlyph(kDefaultInputIcons[index]);
+  input_icons[index] = createUiImage(button, glyph.image, glyph.x, glyph.y,
+                                     color(selected ? 0x050505 : 0xEBF4FF));
   lv_obj_t *caption =
       label(button, kInputLabels[index], 0, 65, &lv_font_montserrat_14);
   lv_obj_set_style_text_color(caption, color(selected ? 0x000000 : 0xEBF4FF),
@@ -1653,6 +1646,13 @@ void refresh() {
   }
   if (!state.input_pending) {
     pending_input = -1;
+  }
+  for (int index = 0; index < 4; ++index) {
+    const InputGlyph glyph = inputGlyph(state.input_icons[index]);
+    if (lv_img_get_src(input_icons[index]) != glyph.image) {
+      lv_img_set_src(input_icons[index], glyph.image);
+      lv_obj_set_pos(input_icons[index], glyph.x, glyph.y);
+    }
   }
   updateInputButtons(state.input_pending);
 

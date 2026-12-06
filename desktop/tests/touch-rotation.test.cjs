@@ -123,6 +123,14 @@ test('Wi-Fi and BLE status publish the saved direction and preserve sleep settin
     assert.equal(fields[19], sign(fields.slice(0, -1).join('|')))
     assert.ok(Buffer.byteLength(wire) <= 244, 'Status must fit the BLE characteristic')
   }
+  const iconRequest = 'Q|0123456789abcdef|1235|S2'
+  let iconReply
+  await handleRequest(iconRequest + '|' + sign(iconRequest), {
+    writeValueWithResponse: async bytes => { iconReply = new TextDecoder().decode(bytes) },
+  }, async () => ({ ...(await lan.relayStatus()), touchInputIcons: 'lmwd' }), async () => {}, async () => {})
+  assert.equal(iconReply.split('|')[19], 'lmwd')
+  assert.equal(iconReply.split('|').length, 21)
+  assert.ok(Buffer.byteLength(iconReply) <= 244)
   const legacy = new LanController('legacy', monitor)
   t.after(() => legacy.stop())
   await legacy.handleHttp({ method: 'GET', url: '/v1/status', socket: { remoteAddress: '192.168.1.99' } }, {

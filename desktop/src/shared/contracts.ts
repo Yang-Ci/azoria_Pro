@@ -24,6 +24,7 @@ export interface MonitorStatus {
   touchSleepStartMinutes?: number
   touchSleepEndMinutes?: number
   touchSleepActive?: boolean
+  touchInputIcons?: string
   touchRotationDegrees?: TouchRotation
   musicAvailable?: boolean
   musicPlaying?: boolean

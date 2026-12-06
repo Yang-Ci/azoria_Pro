@@ -1,6 +1,8 @@
 #include "features/display_control/service.h"
 
 #include <HTTPClient.h>
+#include <Preferences.h>
+#include "features/display_control/input_icons.h"
 #include <atomic>
 #include <WiFi.h>
 #include <sys/time.h>
@@ -824,6 +826,8 @@ bool readStatus() {
   int volume = constrain(jsonInt(response, "volume", remote_state.volume), 0, 100);
   bool muted = jsonBool(response, "mute", remote_state.muted);
   String input = jsonString(response, "input", remote_state.input);
+  const String icons = jsonString(response, "touchInputIcons", "");
+  const bool icons_changed = mergeInputIcons(remote_state.input_icons, icons.c_str());
   bool ddc_available = jsonBool(response, "available", true);
   bool touch_sleep_enabled =
       jsonBool(response, "touchSleepEnabled", remote_state.touch_sleep_enabled);
@@ -877,7 +881,7 @@ bool readStatus() {
   bool input_writable = statusCanOverwriteLocked(ControlKind::Input, now);
   const char *status_message =
       ddc_available ? "DDC connected" : "Desktop connected";
-  bool changed = remote_state.ready != ddc_available || !remote_state.online ||
+  bool changed = icons_changed || remote_state.ready != ddc_available || !remote_state.online ||
                  (brightness_writable &&
                   remote_state.brightness != brightness) ||
                  (volume_writable && remote_state.volume != volume) ||
@@ -947,6 +951,10 @@ bool readStatus() {
     ++remote_state.revision;
   }
   xSemaphoreGive(state_mutex);
+  if (icons_changed) {
+    Preferences preferences;
+    if (preferences.begin("azoria", false)) preferences.putString("inputIcons", remote_state.input_icons);
+  }
   if (wallpaper_idle_minutes == 0 || wallpaper_idle_minutes == 1 ||
       wallpaper_idle_minutes == 5 || wallpaper_idle_minutes == 10 ||
       wallpaper_idle_minutes == 30) {
@@ -1440,6 +1448,11 @@ bool enqueueLatest(Command command) {
 
 void startRemote(const DeviceConfig &config) {
   remote_config = config;
+  Preferences preferences;
+  if (preferences.begin("azoria", true)) {
+    mergeInputIcons(remote_state.input_icons, preferences.getString("inputIcons", "").c_str());
+    preferences.end();
+  }
   if (!music_artwork_pixels) {
     music_artwork_pixels = static_cast<uint8_t *>(
         heap_caps_calloc(kMusicArtworkBytes, 1,

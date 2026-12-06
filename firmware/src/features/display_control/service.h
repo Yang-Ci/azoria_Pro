@@ -62,6 +62,7 @@ struct RemoteState {
   int volume = 20;
   bool muted = false;
   char input[12] = "usbc";
+  char input_icons[5] = "wmld";
   char message[48] = "Connecting";
   bool brightness_pending = false;
   bool volume_pending = false;

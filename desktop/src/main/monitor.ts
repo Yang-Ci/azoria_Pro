@@ -544,6 +544,12 @@ export class MonitorController {
     return { input, displayId: null, displayName: null, action: "unavailable" }
   }
 
+  isDirectDisplayTarget(target: MonitorInputTarget): boolean {
+    if (target.action !== "select-display" || !target.displayId) return false
+    const info = this.inputDetection.get(target.displayId)
+    return info?.selectOnly === true && info.current === target.input
+  }
+
   controlState(): MonitorControlState {
     if (this.pendingControls && this.publishedControlState) return structuredClone(this.publishedControlState)
     const state = { status: this.snapshot(), connection: this.connectionSnapshot(),

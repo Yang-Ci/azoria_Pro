@@ -30,6 +30,7 @@ SemaphoreHandle_t response_ready = nullptr;
 SemaphoreHandle_t exchange_mutex = nullptr;
 volatile bool central_connected = false;
 volatile bool central_validated = false;
+volatile bool legacy_status = false;
 uint32_t next_request_id = 1;
 String received_response;
 bool ota_active = false;
@@ -356,6 +357,7 @@ class ServerCallbacks : public BLEServerCallbacks {
     const bool has_remaining_central = server->getConnectedCount() > 0;
     central_connected = has_remaining_central;
     if (!has_remaining_central) {
+      legacy_status = false;
       central_validated = false;
       consecutive_exchange_failures = 0;
     }
@@ -469,7 +471,7 @@ bool exchange(const String &unsigned_request, uint32_t request_id,
 bool decodeStatus(const String &wire, String &response) {
   const int count = fieldCount(wire);
   if ((count != 12 && count != 14 && count != 15 && count != 16 &&
-       count != 19 && count != 20) ||
+       count != 19 && count != 20 && count != 21) ||
       field(wire, 3) != "S") return false;
   response =
       "{\"brightness\":" + field(wire, 4) +
@@ -490,7 +492,7 @@ bool decodeStatus(const String &wire, String &response) {
     response += ",\"touchSleepActive\":" +
                 String(field(wire, 14) == "1" ? "true" : "false");
   }
-  if (count == 19 || count == 20) {
+  if (count >= 19) {
     response += ",\"touchSleepEnabled\":" +
                 String(field(wire, 14) == "1" ? "true" : "false") +
                 ",\"touchSleepStartMinutes\":" + field(wire, 15) +
@@ -498,8 +500,13 @@ bool decodeStatus(const String &wire, String &response) {
                 ",\"touchSleepActive\":" +
                 String(field(wire, 17) == "1" ? "true" : "false");
   }
-  if (count == 20) {
+  if (count >= 20) {
     response += ",\"touchRotationDegrees\":" + field(wire, 18);
+  }
+  if (count == 21) {
+    const String icons = field(wire, 19);
+    if (icons.length() == 4 && strspn(icons.c_str(), "wmld-") == 4)
+      response += ",\"touchInputIcons\":\"" + icons + "\"";
   }
   response += "}";
   response.remove(response.length() - 1);
@@ -713,6 +720,13 @@ bool bleTransportRequest(const char *method, const String &path,
       "Q|" + boot_nonce + "|" + String(request_id);
   String wire;
   if (!strcmp(method, "GET") && path == "/v1/status") {
+    if (!legacy_status) {
+      if (!exchange(unsigned_request + "|S2", request_id, wire, timeout_ms)) return false;
+      if (field(wire, 3) != "E" || field(wire, 4) != "protocol") return decodeStatus(wire, response);
+      legacy_status = true;
+      request_id = next_request_id++;
+      unsigned_request = "Q|" + boot_nonce + "|" + String(request_id);
+    }
     unsigned_request += "|S";
     if (!exchange(unsigned_request, request_id, wire, timeout_ms)) {
       return false;

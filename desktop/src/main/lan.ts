@@ -16,6 +16,7 @@ import { touchBacklightWire } from "../shared/touch-backlight"
 import type { ExternalPowerAction } from "../shared/contracts"
 import type { TouchRotationManager } from "./touch-rotation"
 import type { TouchUsageService } from "./touch-usage"
+import type { SharedDisplayManager } from "./shared-displays"
 import type { ComputerStatsService } from "./computer"
 import type { BrightnessLinkManager } from "./brightness-link"
 
@@ -136,6 +137,7 @@ export class LanController {
     private readonly touchRotation?: TouchRotationManager,
     private readonly displayPower?: DisplayPowerManager,
     private readonly powerData?: PowerDataService,
+    private readonly sharedDisplays?: SharedDisplayManager,
   ) {
     activeControllers.add(this)
   }
@@ -451,6 +453,7 @@ export class LanController {
         touchSleepActive: touchSleep?.active ?? false,
         ...touchBacklightWire(this.displayPower?.snapshot().touchBacklight),
         touchRotationDegrees: touchRotation?.degrees ?? 0,
+        touchInputIcons: this.sharedDisplays?.touchInputIcons(),
         ...this.displayPower?.touchStatus(),
         ...this.music?.touchStatus(),
       }
@@ -620,6 +623,7 @@ export class LanController {
           touchSleepActive: touchSleep?.active ?? false,
           ...touchBacklightWire(this.displayPower?.snapshot().touchBacklight),
           touchRotationDegrees: touchRotation?.degrees ?? 0,
+          touchInputIcons: this.sharedDisplays?.touchInputIcons(),
           ...this.displayPower?.touchStatus(),
         })
       }

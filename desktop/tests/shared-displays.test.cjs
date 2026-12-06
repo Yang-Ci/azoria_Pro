@@ -295,3 +295,22 @@ test('input-change wakeups are coalesced and lifecycle listeners are removed on 
   f.manager.stop()
   assert.equal(f.hasListener(), false)
 })
+
+test('Touch icons follow confirmed bindings for the resolved target and direct displays', async t => {
+  const { manager, monitor, configure, setInput } = await fixture(t)
+  const hostIcon = { linux: 'l', darwin: 'm', win32: 'w' }[process.platform]
+  const target = input => ({ input, displayId: input === 'usbc' ? 'private' : 'shared', action: 'select-display' })
+  monitor.controlState = () => ({ targets: ['dp1', 'hdmi1', 'hdmi2', 'usbc'].map(target) })
+  monitor.isDirectDisplayTarget = item => item.displayId === 'private'
+  assert.equal(manager.touchInputIcons(), '---d')
+  setInput('dp1')
+  await manager.observeInteraction({ x: 2050, y: 70, displayName: 'Screen' })
+  assert.equal(manager.touchInputIcons(), hostIcon + '--d')
+  manager.lastObservationAt = 0
+  await configure('auto')
+  setInput('hdmi1')
+  await manager.observeInteraction({ x: 2050, y: 70, displayName: 'Screen' })
+  assert.equal(manager.touchInputIcons(), '-' + hostIcon + '-d')
+  monitor.controlState = () => ({ targets: [{ ...target('hdmi1'), displayId: 'private' }] })
+  assert.equal(manager.touchInputIcons(), '-d--')
+})

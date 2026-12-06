@@ -165,10 +165,11 @@ async function handleRequest(
     return result
   }
   try {
-    if (fields[3] === "S" && fields.length === 5) {
+    if ((fields[3] === "S" || fields[3] === "S2") && fields.length === 5) {
       const current = await status()
       const now = new Date()
       payload = `S|${current.brightness}|${current.volume}|${current.mute ? 1 : 0}|${current.input}|${current.available === false ? 0 : 1}|${Math.floor(now.getTime() / 1000)}|${-now.getTimezoneOffset()}|${current.wallpaperHash || ""}|${current.wallpaperSize || 0}|${current.wallpaperIdleMinutes ?? 5}|${current.touchSleepEnabled ? 1 : 0}|${current.touchSleepStartMinutes ?? 0}|${current.touchSleepEndMinutes ?? 0}|${current.touchSleepActive ? 1 : 0}|${current.touchRotationDegrees ?? 0}`
+      if (fields[3] === "S2" && /^[wmld-]{4}$/.test(current.touchInputIcons ?? "")) payload += `|${current.touchInputIcons}`
     } else if (fields[3] === "V" && fields.length === 7) {
       const page = Number(fields[4])
       const index = Number(fields[5])
