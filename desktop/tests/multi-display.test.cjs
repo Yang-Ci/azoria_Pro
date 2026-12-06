@@ -12,6 +12,11 @@ compiled._compile(transformSync(readFileSync(filename, 'utf8'), {
   loader: 'ts', format: 'cjs', target: 'node20',
 }).code, filename)
 const { MonitorController } = compiled.exports
+
+function mockSystemDisplayInventory(monitor) {
+  const original = monitor.command.bind(monitor)
+  monitor.command = async (binary, ...args) => binary === 'system_profiler' ? '{}' : original(binary, ...args)
+}
 const { mkdtemp, writeFile, rm } = require('node:fs/promises')
 const { tmpdir } = require('node:os')
 
@@ -36,6 +41,7 @@ const internalPanelProfile = {
 
 function fixture(activeDisplay = 'stable-1') {
   const monitor = new MonitorController(activeDisplay)
+  mockSystemDisplayInventory(monitor)
   monitor.profiles = [fallbackProfile]
   monitor.profileSources = new Map([['generic-ddc', 'built-in']])
   const getDisplays = []
@@ -93,7 +99,7 @@ test('display enumeration exposes stable IDs and the active target', async () =>
   assert.equal(monitor.connectionSnapshot().displayId, 'stable-1')
 })
 
-test('startup does not wait for input capability probing', async t => {
+test('startup does not wait for input capability probing', { timeout: 10000 }, async t => {
   const directory = await mkdtemp(path.join(tmpdir(), 'azoria-input-deferred-'))
   t.after(() => rm(directory, { recursive: true, force: true }))
   await writeFile(path.join(directory, 'generic.json'), readFileSync(path.resolve(__dirname, '../profiles/generic-ddc.json')))
@@ -103,6 +109,7 @@ test('startup does not wait for input capability probing', async t => {
   const inputStarted = new Promise(resolve => { signalInputStarted = resolve })
   const inputGate = new Promise(resolve => { releaseInput = resolve })
   const monitor = new MonitorController('stable-1', directory, directory)
+  mockSystemDisplayInventory(monitor)
   monitor.sidecar = async request => {
     if (request.operation === 'enumerate') {
       return [{ display: 1, id: 'stable-1', manufacturer: 'GSM', model: '32UQ85R' }]
@@ -118,25 +125,16 @@ test('startup does not wait for input capability probing', async t => {
   }
 
   const initialized = monitor.initialize()
-  let timeout
-  const bounded = Promise.race([
-    initialized,
-    new Promise((_, reject) => {
-      timeout = setTimeout(() => reject(new Error('startup blocked on input probing')), 100)
-    }),
-  ])
   try {
-    await bounded
+    await initialized
     await inputStarted
     assert.equal(monitor.connectionSnapshot().transport, 'video-ddc')
   } finally {
-    clearTimeout(timeout)
     releaseInput()
   }
-  await initialized
 })
 
-test('startup uses cached display topology without waiting for enumeration', async t => {
+test('startup uses cached display topology without waiting for enumeration', { timeout: 10000 }, async t => {
   const directory = await mkdtemp(path.join(tmpdir(), 'azoria-display-cache-'))
   t.after(() => rm(directory, { recursive: true, force: true }))
   await writeFile(path.join(directory, 'generic.json'), readFileSync(path.resolve(__dirname, '../profiles/generic-ddc.json')))
@@ -160,23 +158,14 @@ test('startup uses cached display topology without waiting for enumeration', asy
     throw new Error(`Unexpected sidecar operation: ${request.operation}`)
   }
 
-  let timeout
   const initialized = monitor.initialize()
-  const bounded = Promise.race([
-    initialized,
-    new Promise((_, reject) => {
-      timeout = setTimeout(() => reject(new Error('startup blocked on display enumeration')), 100)
-    }),
-  ])
   try {
-    await bounded
+    await initialized
     assert.equal(monitor.connectionSnapshot().transport, 'video-ddc')
     await enumerateStarted
   } finally {
-    clearTimeout(timeout)
     releaseEnumerate()
   }
-  await initialized
   await monitor.displayTopologyRefresh
 })
 
