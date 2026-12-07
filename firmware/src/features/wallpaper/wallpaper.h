@@ -7,7 +7,10 @@ namespace Wallpaper {
 
 bool begin();
 void createView(lv_obj_t *parent, lv_event_cb_t exit_callback);
-void show();
+enum class OpenMode { Manual, Idle, Diagnostic };
+enum class OpenResult { Opened, Empty, Waiting, Syncing, Unavailable };
+OpenResult show(OpenMode mode = OpenMode::Manual);
+void setDesktopWallpaperSelected(bool selected);
 void hide();
 bool active();
 bool directPresentation();

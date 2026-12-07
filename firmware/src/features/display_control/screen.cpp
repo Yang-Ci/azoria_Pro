@@ -14,7 +14,6 @@
 #include "features/display_control/power_view.h"
 #include "features/wallpaper/wallpaper.h"
 #include "platform/board.h"
-#include "ui/display_badge.h"
 #include "ui/assets/app_fonts.h"
 #include "ui/assets/icons.h"
 #include "ui/image.h"
@@ -76,7 +75,9 @@ bool wallpaper_exit_requested = false;
 bool touch_sleep_applied = false;
 uint32_t touch_sleep_wake_until = 0;
 lv_obj_t *music_view = nullptr;
-lv_obj_t *power_open_button = nullptr;
+lv_obj_t *wallpaper_hint = nullptr;
+uint32_t wallpaper_hint_until = 0;
+bool wallpaper_open_pending = false;
 lv_obj_t *music_title = nullptr;
 lv_obj_t *music_artist = nullptr;
 lv_obj_t *music_status = nullptr;
@@ -747,11 +748,22 @@ void screenGesture(lv_event_t *) {
   lv_indev_wait_release(input);
 }
 
-void wallpaperButtonClicked(lv_event_t *) {
-  hideBacklightPanel();
-  Wallpaper::show();
-  last_interaction_at = millis();
-  scheduleFullRedraw();
+void tryOpenWallpaper() {
+  const auto result = Wallpaper::show();
+  wallpaper_open_pending = result == Wallpaper::OpenResult::Waiting ||
+                           result == Wallpaper::OpenResult::Syncing;
+  if (result == Wallpaper::OpenResult::Opened) {
+    scheduleFullRedraw();
+    lv_obj_add_flag(wallpaper_hint, LV_OBJ_FLAG_HIDDEN);
+  } else {
+    const char *hint = "等待 YangCi 同步壁纸";
+    if (result == Wallpaper::OpenResult::Empty) hint = "可在 YangCi 添加壁纸";
+    if (result == Wallpaper::OpenResult::Syncing) hint = "壁纸同步中，完成后播放";
+    if (result == Wallpaper::OpenResult::Unavailable) hint = "壁纸暂时无法播放";
+    if (strcmp(lv_label_get_text(wallpaper_hint), hint) != 0) lv_label_set_text(wallpaper_hint, hint);
+    lv_obj_clear_flag(wallpaper_hint, LV_OBJ_FLAG_HIDDEN);
+    wallpaper_hint_until = millis() + (wallpaper_open_pending ? 1000 : 2500);
+  }
 }
 
 void wallpaperClicked(lv_event_t *) {
@@ -944,6 +956,15 @@ void showPowerView(lv_event_t *) {
   PowerView::show(); last_interaction_at=millis(); scheduleFullRedraw();
 }
 
+struct HomeEntry {
+  const char *title;
+  const char *symbol;
+  const lv_font_t *font;
+  uint32_t accent;
+  int width;
+  lv_event_cb_t open;
+};
+
 void navigationEntryEvent(lv_event_t *event) {
   const lv_event_code_t code = lv_event_get_code(event);
   lv_obj_t *target = lv_event_get_target(event);
@@ -976,9 +997,49 @@ void navigationEntryEvent(lv_event_t *event) {
   navigation_tap_pending = false;
   navigation_press_target = nullptr;
   if (!open) return;
-  if (target==power_open_button) showPowerView(event);
-  else if (lv_event_get_user_data(event)) showComputerView(event);
-  else showUsageView(event);
+  auto *entry = static_cast<HomeEntry *>(lv_event_get_user_data(event));
+  entry->open(event);
+}
+
+void createHomeNavigation() {
+  static HomeEntry entries[] = {
+      {"Codex / API", ">_", &lv_font_montserrat_16, 0xE8B875, 146, showUsageView},
+      {"PC Status", nullptr, &lv_font_montserrat_16, 0x85CDD5, 130, showComputerView},
+      {"电源", LV_SYMBOL_POWER, &azoria_font_zh_16, 0xBAC6C8, 88, showPowerView},
+      {"壁纸", LV_SYMBOL_IMAGE, &azoria_font_zh_16, 0xBAC6C8, 94, [](lv_event_t *) { openHomeWallpaper(); }},
+  };
+  int left = 13;
+  for (HomeEntry &entry : entries) {
+    lv_obj_t *button = lv_btn_create(controls);
+    lv_obj_set_pos(button, left, 94);
+    lv_obj_set_size(button, entry.width, 44);
+    left += entry.width;
+    lv_obj_set_style_bg_color(button, color(0x252929), 0);
+    lv_obj_set_style_bg_opa(button, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_bg_opa(button, LV_OPA_COVER, LV_STATE_PRESSED);
+    lv_obj_set_style_border_width(button, 0, 0);
+    lv_obj_set_style_shadow_width(button, 0, 0);
+    lv_obj_set_style_pad_all(button, 0, 0);
+    lv_obj_set_style_pad_column(button, 7, 0);
+    lv_obj_set_flex_flow(button, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(button, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    disableScrolling(button);
+    lv_obj_add_flag(button, LV_OBJ_FLAG_PRESS_LOCK | LV_OBJ_FLAG_GESTURE_BUBBLE);
+    lv_obj_add_event_cb(button, navigationEntryEvent, LV_EVENT_ALL, &entry);
+    if (entry.symbol) {
+      staticLabel(button, entry.symbol, 0, 0, &lv_font_montserrat_16, entry.accent);
+    } else {
+      static constexpr lv_point_t pulse[] = {{1, 9}, {5, 9}, {8, 2}, {11, 16}, {14, 9}, {17, 9}};
+      lv_obj_t *wave = lv_line_create(button);
+      lv_obj_set_size(wave, 19, 19);
+      lv_line_set_points(wave, pulse, sizeof(pulse) / sizeof(pulse[0]));
+      lv_obj_set_style_line_color(wave, color(entry.accent), 0);
+      lv_obj_set_style_line_width(wave, 2, 0);
+      lv_obj_set_style_line_rounded(wave, true, 0);
+      lv_obj_clear_flag(wave, LV_OBJ_FLAG_CLICKABLE);
+    }
+    staticLabel(button, entry.title, 0, 0, entry.font, 0xEBF0F1);
+  }
 }
 
 void hideImmersiveLyrics(lv_event_t *) {
@@ -1361,6 +1422,14 @@ void setControlsEnabled(bool enabled) {
 
 }  // namespace
 
+void openHomeWallpaper() {
+  if (!wallpaper_hint || Wallpaper::active() || music_view_active ||
+      UsageView::active() || ComputerView::active() || PowerView::active()) return;
+  hideBacklightPanel();
+  last_interaction_at = millis();
+  tryOpenWallpaper();
+}
+
 void showScreen() {
   navigation_press_target = nullptr;
   navigation_tap_pending = false;
@@ -1375,7 +1444,7 @@ void showScreen() {
       controls, screenGesture, LV_EVENT_GESTURE, nullptr);
 
   lv_obj_t *music_open_button = lv_btn_create(controls);
-  lv_obj_set_pos(music_open_button, 20, 14);
+  lv_obj_set_pos(music_open_button, 20, 28);
   lv_obj_set_size(music_open_button, 118, 46);
   lv_obj_set_style_bg_opa(music_open_button, LV_OPA_TRANSP, 0);
   lv_obj_set_style_shadow_width(music_open_button, 0, 0);
@@ -1388,57 +1457,23 @@ void showScreen() {
   lv_obj_set_style_text_color(music_wordmark, color(0xF8FAFC), 0);
   lv_obj_clear_flag(music_wordmark, LV_OBJ_FLAG_CLICKABLE);
   lv_obj_center(music_wordmark);
-  lv_obj_t *wallpaper_button = DisplayBadge::create(controls);
-  lv_obj_add_flag(wallpaper_button, LV_OBJ_FLAG_CLICKABLE);
-  lv_obj_add_event_cb(wallpaper_button, wallpaperButtonClicked, LV_EVENT_CLICKED, nullptr);
-  lv_obj_t *usage_open_button = lv_btn_create(controls);
-  lv_obj_set_pos(usage_open_button, 155, 18);
-  lv_obj_set_size(usage_open_button, 130, 44);
-  lv_obj_set_style_bg_color(usage_open_button, color(0x211C12), 0);
-  lv_obj_set_style_border_width(usage_open_button, 0, 0);
-  lv_obj_set_style_shadow_width(usage_open_button, 0, 0);
-  lv_obj_set_style_radius(usage_open_button, 8, 0);
-  disableScrolling(usage_open_button);
-  lv_obj_add_flag(usage_open_button, LV_OBJ_FLAG_PRESS_LOCK | LV_OBJ_FLAG_GESTURE_BUBBLE);
-  lv_obj_add_event_cb(usage_open_button, navigationEntryEvent, LV_EVENT_ALL, nullptr);
-  lv_obj_t *usage_open_label = staticLabel(usage_open_button, "Codex / API", 0, 0, &lv_font_montserrat_16, 0xFFC166);
-  lv_obj_center(usage_open_label);
-
-  lv_obj_t *computer_button = lv_btn_create(controls);
-  lv_obj_set_pos(computer_button, 298, 18);
-  lv_obj_set_size(computer_button, 126, 44);
-  lv_obj_set_style_bg_color(computer_button, color(0x14222A), 0);
-  lv_obj_set_style_border_width(computer_button, 0, 0);
-  lv_obj_set_style_shadow_width(computer_button, 0, 0);
-  lv_obj_set_style_radius(computer_button, 8, 0);
-  disableScrolling(computer_button);
-  lv_obj_add_flag(computer_button, LV_OBJ_FLAG_PRESS_LOCK | LV_OBJ_FLAG_GESTURE_BUBBLE);
-  lv_obj_add_event_cb(computer_button, navigationEntryEvent, LV_EVENT_ALL, computer_button);
-  lv_obj_t *computer_label = staticLabel(computer_button, "PC Status", 0, 0, &lv_font_montserrat_16, 0x20DFE5);
-  lv_obj_center(computer_label);
-
-  lv_obj_t *power_button=lv_btn_create(controls);
-  power_open_button=power_button;
-  lv_obj_set_pos(power_button,155,76);lv_obj_set_size(power_button,130,44);
-  lv_obj_set_style_bg_color(power_button,color(0x142A2C),0);
-  lv_obj_set_style_border_width(power_button,0,0);lv_obj_set_style_shadow_width(power_button,0,0);
-  lv_obj_set_style_radius(power_button,8,0);disableScrolling(power_button);
-  lv_obj_add_flag(power_button,LV_OBJ_FLAG_PRESS_LOCK|LV_OBJ_FLAG_GESTURE_BUBBLE);
-  lv_obj_add_event_cb(power_button,navigationEntryEvent,LV_EVENT_ALL,nullptr);
-  lv_obj_center(staticLabel(power_button,"电源",0,0,&azoria_font_zh_16,0x20DFE5));
+  createHomeNavigation();
+  wallpaper_hint = staticLabel(controls, "", 28, 73,
+                               &azoria_font_zh_16, 0xBAC6C8);
+  lv_obj_add_flag(wallpaper_hint, LV_OBJ_FLAG_HIDDEN);
 
   status_dot = lv_obj_create(controls);
-  lv_obj_set_pos(status_dot, 446, 20);
+  lv_obj_set_pos(status_dot, 318, 41);
   lv_obj_set_size(status_dot, 8, 8);
   lv_obj_set_style_radius(status_dot, LV_RADIUS_CIRCLE, 0);
   lv_obj_set_style_border_width(status_dot, 0, 0);
   lv_obj_set_style_bg_color(status_dot, color(0x70FF00), 0);
-  clock_label = label(controls, "--:--:--", 338, 61,
+  clock_label = label(controls, "--:--:--", 338, 19,
                       &azoria_font_din_condensed_48);
   lv_obj_set_style_text_color(clock_label, color(0xF8FAFC), 0);
-  weekday_label = staticLabel(controls, "星期--", 339, 106,
+  weekday_label = staticLabel(controls, "星期--", 339, 64,
                               &azoria_font_zh_16, 0xF8FAFC);
-  date_label = staticLabel(controls, "----/--/--", 411, 109,
+  date_label = staticLabel(controls, "----/--/--", 411, 67,
                            &azoria_font_din_condensed_16, 0xF8FAFC);
   lv_obj_set_style_text_opa(weekday_label, LV_OPA_70, 0);
   lv_obj_set_style_text_opa(date_label, LV_OPA_70, 0);
@@ -1525,7 +1560,7 @@ void showScreen() {
                             0xFF6B6B);
   lv_obj_set_width(footer_text, 200);
   lv_obj_set_style_text_align(footer_text, LV_TEXT_ALIGN_RIGHT, 0);
-  lv_obj_align(footer_text, LV_ALIGN_TOP_RIGHT, -16, 132);
+  lv_obj_align(footer_text, LV_ALIGN_TOP_RIGHT, -16, 141);
   next_clock_update = 0;
   input_strip = lv_obj_create(controls);
   lv_obj_set_pos(input_strip, 13, 360);
@@ -1562,6 +1597,7 @@ void showScreen() {
   controls_enabled = true;
   setControlsEnabled(false);
   last_interaction_at = millis();
+  wallpaper_open_pending = false;
   wallpaper_exit_requested = false;
   touch_sleep_applied = false;
 }
@@ -1573,6 +1609,16 @@ void refresh() {
   applyTouchSleep(touchSleepActive(state) &&
       (touch_sleep_wake_until==0 || static_cast<int32_t>(millis()-touch_sleep_wake_until)>=0));
   if (touch_sleep_applied) return;
+  if (!lv_obj_has_flag(wallpaper_hint, LV_OBJ_FLAG_HIDDEN) &&
+      static_cast<int32_t>(millis() - wallpaper_hint_until) >= 0) {
+    if (wallpaper_open_pending && !Wallpaper::active() && !music_view_active &&
+        !UsageView::active() && !ComputerView::active() && !PowerView::active()) {
+      tryOpenWallpaper();
+    } else {
+      wallpaper_open_pending = false;
+      lv_obj_add_flag(wallpaper_hint, LV_OBJ_FLAG_HIDDEN);
+    }
+  }
   if (wallpaper_exit_requested) {
     wallpaper_exit_requested = false;
     Wallpaper::hide();
@@ -1581,8 +1627,8 @@ void refresh() {
   if (!Wallpaper::active() && !music_view_active && !UsageView::active() && !ComputerView::active() && !PowerView::active() &&
       wallpaper_idle_minutes > 0 &&
       millis() - last_interaction_at >=
-          static_cast<uint32_t>(wallpaper_idle_minutes) * 60UL * 1000UL) {
-    Wallpaper::show();
+          static_cast<uint32_t>(wallpaper_idle_minutes) * 60UL * 1000UL &&
+      Wallpaper::show(Wallpaper::OpenMode::Idle) == Wallpaper::OpenResult::Opened) {
     scheduleFullRedraw();
   }
   if (Wallpaper::active()) {
@@ -1764,7 +1810,7 @@ void refresh() {
   if (footer_text) lv_obj_set_style_text_color(footer_text, color(state.input_pending ? 0xFFC166 : 0xFF6B6B), 0);
   if (footer_text && strcmp(lv_label_get_text(footer_text), message)) {
     lv_label_set_text(footer_text, message);
-    lv_obj_align(footer_text, LV_ALIGN_TOP_RIGHT, -16, 132);
+    lv_obj_align(footer_text, LV_ALIGN_TOP_RIGHT, -16, 141);
   }
 }
 
@@ -1780,6 +1826,10 @@ bool takeFullRedrawRequest() {
 
 void noteInteraction() {
   last_interaction_at = millis();
+  if (wallpaper_open_pending) {
+    wallpaper_open_pending = false;
+    lv_obj_add_flag(wallpaper_hint, LV_OBJ_FLAG_HIDDEN);
+  }
   if (Wallpaper::active()) wallpaper_exit_requested = true;
   if (touch_sleep_wake_until) touch_sleep_wake_until=millis()+30000;
 }

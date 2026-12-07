@@ -83,6 +83,7 @@ uint16_t animation_row[480];
 String installed_hash;
 std::atomic<uint32_t> asset_revision{0};
 std::atomic<bool> sync_in_progress{false};
+std::atomic<bool> desktop_confirmed_empty{false};
 uint32_t shown_asset_revision = UINT32_MAX;
 uint32_t next_frame_due = 0;
 uint32_t next_frame_offset = kHeaderSize;
@@ -99,6 +100,7 @@ uint32_t jpeg_total_us = 0, expand_total_us = 0, present_total_us = 0;
 uint32_t playback_skipped_frames = 0;
 uint32_t last_recovery_log = 0;
 bool is_active = false;
+OpenMode open_mode = OpenMode::Manual;
 bool playback_needs_reload = false;
 std::atomic<bool> filesystem_ready{false};
 bool using_sd = false;
@@ -417,8 +419,12 @@ bool loadFirstFrame() {
   playback_needs_reload = false;
   frame_count = 0;
   frame_delay_ms = 0;
-  if (!filesystem_ready || !pixels || currentHash().isEmpty()) return false;
+  if (!filesystem_ready || !pixels) return false;
   xSemaphoreTake(storage_mutex, portMAX_DELAY);
+  if (installed_hash.isEmpty()) {
+    xSemaphoreGive(storage_mutex);
+    return false;
+  }
   closePlaybackFileLocked();
   playback_file = storage->open(kPackagePath, "r");
   uint16_t frames = 0;
@@ -472,6 +478,34 @@ String hexDigest(const uint8_t digest[32]) {
   return String(value);
 }
 
+// Start reclaiming flash only after the server has sent wallpaper data.
+bool prepareDownloadStorage(size_t size) {
+  xSemaphoreTake(storage_mutex, portMAX_DELAY);
+  size_t staging_limit = updateReplacementLimit();
+  if (size > staging_limit && size <= packageLimit() && !installed_hash.isEmpty()) {
+    closePlaybackFileLocked();
+    if (storage->remove(kPackagePath)) {
+      storage->remove(kHashPath);
+      installed_hash = "";
+      Serial.printf("WALLPAPER_SYNC,released=previous,size=%u\n", static_cast<unsigned>(size));
+    }
+    asset_revision.fetch_add(1);
+    staging_limit = updateReplacementLimit();
+  }
+  if (size > staging_limit) {
+    xSemaphoreGive(storage_mutex);
+    Serial.printf("WALLPAPER_SYNC,rejected=space,size=%u,limit=%u\n",
+                  static_cast<unsigned>(size), static_cast<unsigned>(staging_limit));
+    return false;
+  }
+
+  // Pause playback while writing LittleFS; keep the previous package on disk
+  // until commit whenever both packages fit.
+  closePlaybackFileLocked();
+  xSemaphoreGive(storage_mutex);
+  return true;
+}
+
 bool download(const String &host, uint16_t port, const String &expected_hash,
               size_t expected_size) {
   // Keep the transfer buffer out of the internal RAM used by networking.
@@ -495,11 +529,7 @@ bool download(const String &host, uint16_t port, const String &expected_hash,
     http.end();
     return false;
   }
-  File file = storage->open(kTemporaryPath, "w");
-  if (!file) {
-    http.end();
-    return false;
-  }
+  File file;
   mbedtls_sha256_context sha{};
   mbedtls_sha256_init(&sha);
   mbedtls_sha256_starts(&sha, 0);
@@ -520,7 +550,10 @@ bool download(const String &host, uint16_t port, const String &expected_hash,
     const size_t wanted = min(kDownloadBufferSize,
                              min(available, expected_size - received));
     const int count = stream->readBytes(buffer.get(), wanted);
-    if (count <= 0 || file.write(buffer.get(), count) != static_cast<size_t>(count)) {
+    if (count > 0 && received == 0 && prepareDownloadStorage(expected_size)) {
+      file = storage->open(kTemporaryPath, "w");
+    }
+    if (count <= 0 || !file || file.write(buffer.get(), count) != static_cast<size_t>(count)) {
       ok = false;
       break;
     }
@@ -888,23 +921,48 @@ void createView(lv_obj_t *parent, lv_event_cb_t exit_callback) {
   lv_obj_add_flag(view, LV_OBJ_FLAG_HIDDEN);
 }
 
-void show() {
-  if (!view) return;
-  shown_asset_revision = asset_revision.load();
-  updateEmptyState(loadFirstFrame());
+void setDesktopWallpaperSelected(bool selected) {
+  desktop_confirmed_empty.store(!selected);
+}
+
+OpenResult show(OpenMode mode) {
+  if (!view) return OpenResult::Unavailable;
+  const uint32_t revision = asset_revision.load();
+  if (mode != OpenMode::Diagnostic && sync_in_progress.load()) return OpenResult::Syncing;
+  if (mode == OpenMode::Idle) {
+    // An empty installation can only become playable after a sync. For
+    // transient read/decode failures, reuse the playback retry deadline.
+    if (revision == shown_asset_revision &&
+        (!playback_needs_reload || static_cast<int32_t>(millis() - next_frame_due) < 0)) {
+      return OpenResult::Waiting;
+    }
+  }
+  shown_asset_revision = revision;
+  const bool loaded = loadFirstFrame();
+  updateEmptyState(loaded);
+  if (!loaded && mode != OpenMode::Diagnostic) {
+    if (sync_in_progress.load()) return OpenResult::Syncing;
+    if (!filesystem_ready || !pixels || playback_needs_reload) return OpenResult::Unavailable;
+    return desktop_confirmed_empty.load() ? OpenResult::Empty : OpenResult::Waiting;
+  }
+  open_mode = mode;
   is_active = true;
   lv_obj_clear_flag(view, LV_OBJ_FLAG_HIDDEN);
   lv_obj_move_foreground(view);
   lv_obj_invalidate(view);
+  return OpenResult::Opened;
 }
 
 void hide() {
   if (!view || !is_active) return;
   is_active = false;
+  shown_asset_revision = UINT32_MAX;
   setDirectPresentation(false);
-  xSemaphoreTake(storage_mutex, portMAX_DELAY);
-  closePlaybackFileLocked();
-  xSemaphoreGive(storage_mutex);
+  if (storage_mutex) {
+    xSemaphoreTake(storage_mutex, portMAX_DELAY);
+    closePlaybackFileLocked();
+    xSemaphoreGive(storage_mutex);
+  }
   lv_obj_add_flag(view, LV_OBJ_FLAG_HIDDEN);
   lv_obj_invalidate(lv_scr_act());
 }
@@ -937,7 +995,12 @@ void refresh() {
   const uint32_t current_revision = asset_revision.load();
   if (shown_asset_revision != current_revision) {
     shown_asset_revision = current_revision;
-    updateEmptyState(loadFirstFrame());
+    const bool loaded = loadFirstFrame();
+    if (!loaded && open_mode != OpenMode::Diagnostic) {
+      hide();
+      return;
+    }
+    updateEmptyState(loaded);
     return;
   }
   if (playback_needs_reload) {
@@ -1072,31 +1135,6 @@ bool sync(const String &host, uint16_t port, const String &sha256,
   if (currentHash() == sha256) return true;
   if (sync_in_progress.exchange(true)) return false;
 
-  xSemaphoreTake(storage_mutex, portMAX_DELAY);
-  size_t staging_limit = updateReplacementLimit();
-  if (size > staging_limit && size <= packageLimit() && !installed_hash.isEmpty()) {
-    closePlaybackFileLocked();
-    if (storage->remove(kPackagePath)) {
-      storage->remove(kHashPath);
-      installed_hash = "";
-      Serial.printf("WALLPAPER_SYNC,released=previous,size=%u\n", static_cast<unsigned>(size));
-    }
-    asset_revision.fetch_add(1);
-    staging_limit = updateReplacementLimit();
-  }
-  if (size > staging_limit) {
-    xSemaphoreGive(storage_mutex);
-    Serial.printf("WALLPAPER_SYNC,rejected=space,size=%u,limit=%u\n",
-                  static_cast<unsigned>(size), static_cast<unsigned>(staging_limit));
-    sync_in_progress.store(false);
-    return false;
-  }
-
-  // Pause playback while writing LittleFS; keep the previous package on disk
-  // until commit whenever both packages fit.
-  closePlaybackFileLocked();
-  xSemaphoreGive(storage_mutex);
-
   const auto fail = [&]() {
     xSemaphoreTake(storage_mutex, portMAX_DELAY);
     storage->remove(kTemporaryPath);
@@ -1110,6 +1148,7 @@ bool sync(const String &host, uint16_t port, const String &sha256,
   Serial.printf("WALLPAPER_SYNC,start,size=%u\n", static_cast<unsigned>(size));
   if (!download(host, port, sha256, size) ||
       !validatePackage(*storage, kTemporaryPath)) {
+    Serial.println("WALLPAPER_SYNC,ok=0,stage=transfer");
     return fail();
   }
   xSemaphoreTake(storage_mutex, portMAX_DELAY);

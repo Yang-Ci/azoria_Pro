@@ -13,6 +13,7 @@
 #include <esp_heap_caps.h>
 
 #include "services/ble_transport.h"
+#include "services/usb_provisioning.h"
 #include "features/display_control/screen.h"
 #include "features/wallpaper/wallpaper.h"
 
@@ -389,6 +390,10 @@ String jsonString(const String &json, const char *key, const char *fallback) {
   return end < 0 ? String(fallback) : json.substring(start, end);
 }
 
+// Wi-Fi can stay associated even when it no longer carries desktop traffic.
+uint32_t wifi_failure_since = 0;
+uint32_t last_wifi_reassociation = 0;
+
 bool wifiRequest(const char *method, const String &path, const char *body,
                  String &response,
                  uint32_t timeout_ms = kDefaultRequestTimeoutMs) {
@@ -414,6 +419,11 @@ bool wifiRequest(const char *method, const String &path, const char *body,
   }
   if (code > 0) response = http.getString();
   http.end();
+  if (code > 0) {
+    wifi_failure_since = 0;
+  } else if (!wifi_failure_since && path == "/v1/status") {
+    wifi_failure_since = millis();
+  }
   if (code < 200 || code >= 300) {
     Serial.printf("HTTP_FAIL,path=%s,status=%d\n", path.c_str(), code);
   }
@@ -961,9 +971,12 @@ bool readStatus() {
     setWallpaperIdleMinutes(
         static_cast<uint16_t>(wallpaper_idle_minutes));
   }
-  if (wallpaper_metadata_present && WiFi.status() == WL_CONNECTED &&
-      !remote_config.host.isEmpty()) {
-    scheduleWallpaper(wallpaper_hash, wallpaper_size);
+  if (wallpaper_metadata_present && wallpaper_size >= 0 &&
+      (wallpaper_size == 0) == wallpaper_hash.isEmpty()) {
+    Wallpaper::setDesktopWallpaperSelected(!wallpaper_hash.isEmpty());
+    if (WiFi.status() == WL_CONNECTED && !remote_config.host.isEmpty()) {
+      scheduleWallpaper(wallpaper_hash, wallpaper_size);
+    }
   }
   return true;
 }
@@ -1317,6 +1330,19 @@ void remoteTask(void *) {
   for (;;) {
     bool ble_ready = bleTransportValidated();
     bool wifi_ready = WiFi.status() == WL_CONNECTED;
+    const uint32_t now = millis();
+    if (!wifi_ready) wifi_failure_since = 0;
+    if (wifi_failure_since && now - wifi_failure_since >= 30000 &&
+        (!last_wifi_reassociation || now - last_wifi_reassociation >= 120000) &&
+        !usbWiFiBusy() && !remote_config.ssid.isEmpty()) {
+      last_wifi_reassociation = now;
+      wifi_failure_since = 0;
+      desktop_verified = false;
+      Serial.println("WIFI_RECOVERY,reassociating after desktop transport failures");
+      WiFi.reconnect();
+      ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(200));
+      continue;
+    }
     handlePassiveDiscovery();
     if ((!wifi_ready || remote_config.host.isEmpty()) && !ble_ready) {
       desktop_verified = false;

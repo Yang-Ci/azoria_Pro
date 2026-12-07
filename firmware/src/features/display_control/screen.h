@@ -5,6 +5,7 @@
 namespace DisplayControl {
 
 void showScreen();
+void openHomeWallpaper();
 void refresh();
 bool takeFullRedrawRequest();
 void noteInteraction();

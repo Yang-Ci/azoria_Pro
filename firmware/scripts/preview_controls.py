@@ -111,9 +111,11 @@ void setPowerViewActive(bool active) { power_view_active=active; }
 }
 namespace Wallpaper {
 void createView(lv_obj_t *, lv_event_cb_t) {}
-void show() {}
-void hide() {}
-bool active() { return false; }
+OpenResult result = OpenResult::Empty;
+bool visible = false;
+OpenResult show(OpenMode) { visible = result == OpenResult::Opened; return result; }
+void hide() { visible = false; }
+bool active() { return visible; }
 void refresh() {}
 }
 static tm *native_localtime(const time_t *t, tm *result) { *result = *std::localtime(t); return result; }
@@ -191,6 +193,7 @@ lv_obj_t *findLabel(lv_obj_t *parent, const char *value) {
   return nullptr;
 }
 void assertLabel(const char *value) {
+  lv_obj_update_layout(lv_scr_act());
   auto *label = findLabel(lv_scr_act(), value); assert(label); assertBounds(label);
   assert(lv_obj_get_width(label) >= lv_txt_get_width(value, strlen(value),
     lv_obj_get_style_text_font(label, 0), lv_obj_get_style_text_letter_space(label, 0), LV_TEXT_FLAG_NONE));
@@ -231,35 +234,60 @@ int main() {
   using namespace DisplayControl;
   showScreen(); refresh(); advance(550);
   // Exercise real pointer input, including LVGL's gesture/click ordering.
-  for (int x : {220, 360}) {
-    pointerAt(x, 40, true); pointerAt(x, 40, false);
-    assert(x == 220 ? UsageView::active() : ComputerView::active());
+  for (int x : {86, 224}) {
+    pointerAt(x, 116, true); pointerAt(x, 116, false);
+    assert(x == 86 ? UsageView::active() : ComputerView::active());
     UsageView::hide(); ComputerView::hide(); advance(200);
-    pointerAt(x, 40, true); pointerAt(x + 4, 44, true); pointerAt(x + 4, 44, false);
-    assert(x == 220 ? UsageView::active() : ComputerView::active());
+    pointerAt(x, 116, true); pointerAt(x + 4, 120, true); pointerAt(x + 4, 120, false);
+    assert(x == 86 ? UsageView::active() : ComputerView::active());
     UsageView::hide(); ComputerView::hide(); advance(200);
     // Short movement never reaches LVGL's gesture threshold, but is not a tap.
-    pointerAt(x, 35, true); pointerAt(x, 49, true); pointerAt(x, 49, false);
+    pointerAt(x, 111, true); pointerAt(x, 125, true); pointerAt(x, 125, false);
     assertHome(); assert(lv_obj_has_flag(backlight_panel, LV_OBJ_FLAG_HIDDEN));
     // Moving away then returning must remain cancelled.
-    pointerAt(x, 35, true); pointerAt(x + 18, 35, true);
-    pointerAt(x, 35, true); pointerAt(x, 35, false); assertHome();
+    pointerAt(x, 111, true); pointerAt(x + 18, 111, true);
+    pointerAt(x, 111, true); pointerAt(x, 111, false); assertHome();
     // Pull down from an entry and release while still within its original hit area.
-    pointerAt(x, 23, true); pointerAt(x, 90, true); pointerAt(x, 59, true);
-    pointerAt(x, 59, false); assertHome();
+    pointerAt(x, 99, true); pointerAt(x, 166, true); pointerAt(x, 135, true);
+    pointerAt(x, 135, false); assertHome();
     assert(!lv_obj_has_flag(backlight_panel, LV_OBJ_FLAG_HIDDEN));
     hideBacklightPanel(); advance(200);
     // Pull down past the button, cross the overlay, then release.
-    pointerAt(x, 35, true); pointerAt(x, 65, true); pointerAt(x, 105, true);
-    pointerAt(x, 150, true); pointerAt(x, 150, false); assertHome();
+    pointerAt(x, 111, true); pointerAt(x, 141, true); pointerAt(x, 181, true);
+    pointerAt(x, 226, true); pointerAt(x, 226, false); assertHome();
     assert(!lv_obj_has_flag(backlight_panel, LV_OBJ_FLAG_HIDDEN));
     hideBacklightPanel(); advance(200);
     // A subsequent independent tap remains usable after a consumed swipe.
-    pointerAt(x, 40, true); pointerAt(x, 40, false);
-    assert(x == 220 ? UsageView::active() : ComputerView::active());
+    pointerAt(x, 116, true); pointerAt(x, 116, false);
+    assert(x == 86 ? UsageView::active() : ComputerView::active());
     UsageView::hide(); ComputerView::hide(); advance(200);
   }
-  // The existing home layout is preserved apart from the native Linux icon.
+  for (const char *title : {"Codex / API", "PC Status", "电源", "壁纸"}) assertLabel(title);
+  pointerAt(424,116,true); pointerAt(424,116,false);
+  assert(!Wallpaper::active()); assertLabel("可在 YangCi 添加壁纸");
+  advance(2600); refresh(); assert(lv_obj_has_flag(wallpaper_hint, LV_OBJ_FLAG_HIDDEN));
+  for (auto scenario : {std::make_pair(Wallpaper::OpenResult::Waiting, "等待 YangCi 同步壁纸"),
+                        std::make_pair(Wallpaper::OpenResult::Syncing, "壁纸同步中，完成后播放"),
+                        std::make_pair(Wallpaper::OpenResult::Unavailable, "壁纸暂时无法播放")}) {
+    Wallpaper::result = scenario.first;
+    pointerAt(424,116,true); pointerAt(424,116,false);
+    assert(!Wallpaper::active()); assertLabel(scenario.second);
+  }
+  Wallpaper::result = Wallpaper::OpenResult::Syncing;
+  pointerAt(424,116,true); pointerAt(424,116,false);
+  Wallpaper::result = Wallpaper::OpenResult::Opened;
+  advance(1100); refresh(); assert(Wallpaper::active());
+  noteInteraction(); refresh(); assert(!Wallpaper::active());
+  Wallpaper::result = Wallpaper::OpenResult::Waiting;
+  pointerAt(424,116,true); pointerAt(424,116,false);
+  noteInteraction();  // Another physical contact cancels the deferred open.
+  Wallpaper::result = Wallpaper::OpenResult::Opened;
+  advance(1100); refresh(); assert(!Wallpaper::active());
+  pointerAt(424,116,true); pointerAt(424,116,false); assert(Wallpaper::active());
+  noteInteraction(); refresh(); assert(!Wallpaper::active()); assertHome();
+  Wallpaper::result = Wallpaper::OpenResult::Empty;
+  advance(350);
+  assert(lv_obj_get_style_bg_opa(lv_obj_get_parent(findLabel(lv_scr_act(), "壁纸")), 0) == LV_OPA_TRANSP);
   capture("touch-home.ppm");
   // A source tap highlights immediately while RemoteState retains the last ACK.
   pointerAt(185,410,true);pointerAt(185,410,false);
@@ -290,7 +318,7 @@ int main() {
   fixture.power_data_available=true;fixture.bluetooth_available=true;fixture.bluetooth_count=3;
   fixture.bluetooth_percent=86;strcpy(fixture.bluetooth_name,"罗技 MX Master 3S");
   strcpy(fixture.battery_status,"full");strcpy(fixture.power_mode,"performance");
-  pointerAt(220,98,true);pointerAt(220,98,false);assert(PowerView::active());
+  pointerAt(332,116,true);pointerAt(332,116,false);assert(PowerView::active());
   assert(power_view_active);
   renderPower("touch-power.ppm");
   // A live but unchanged page must not continuously repaint while waiting for
@@ -307,7 +335,7 @@ int main() {
   // Expanded hit area accepts a light tap outside the visible 44-pixel button.
   pointerAt(405, 12, true); pointerAt(407, 14, true); pointerAt(407, 14, false);
   assert(!PowerView::active()); assert(!power_view_active);
-  pointerAt(220,98,true);pointerAt(220,98,false);assert(PowerView::active());
+  pointerAt(332,116,true);pointerAt(332,116,false);assert(PowerView::active());
 
   assertLabel("100%"); assertLabel("已充满"); assertLabel("性能模式");
   assertLabel("2 块 · 正常显示"); assertPowerButtons(false, true, false);
@@ -446,7 +474,7 @@ base = list((lvgl / "src").rglob("*.c"))
 base += [root / "firmware/src/ui/assets" / name for name in [
     "azoria_font_zh_16.c", "azoria_font_zh_28.c", "azoria_font_latin_16.c", "azoria_font_latin_28.c", "azoria_font_din_condensed_48.c", "azoria_font_usage_80.c", "azoria_font_usage_110.c"]]
 extra = [root / "firmware/src/ui/assets" / name for name in ["azoria_font_din_condensed_16.c", "azoria_font_music_38.c", "icons.c"]]
-extra += [root / "firmware/src/ui/image.cpp", root / "firmware/src/ui/display_badge.cpp", root / "firmware/src/features/display_control/usage_view.cpp", root / "firmware/src/features/display_control/computer_view.cpp", root / "firmware/src/features/display_control/power_view.cpp", build / "preview.cpp"]
+extra += [root / "firmware/src/ui/image.cpp", root / "firmware/src/features/display_control/usage_view.cpp", root / "firmware/src/features/display_control/computer_view.cpp", root / "firmware/src/features/display_control/power_view.cpp", build / "preview.cpp"]
 
 def compile_one(pair):
     index, source = pair

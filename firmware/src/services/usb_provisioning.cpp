@@ -257,8 +257,13 @@ void handleLine(String line) {
                   Wallpaper::currentHash().c_str());
     return;
   }
-  if (line == "AZORIA_WALLPAPER") { Wallpaper::show(); Serial.println("AZORIA_WALLPAPER_READY"); return; }
-  if (line == "AZORIA_WALLPAPER_CLOSE") { Wallpaper::hide(); Serial.println("AZORIA_WALLPAPER_CLOSED"); return; }
+  if (line == "AZORIA_WALLPAPER") { Wallpaper::show(Wallpaper::OpenMode::Diagnostic); Serial.println("AZORIA_WALLPAPER_READY"); return; }
+  if (line == "AZORIA_WALLPAPER_OPEN") {
+    DisplayControl::openHomeWallpaper();
+    Serial.println("AZORIA_WALLPAPER_OPEN_HANDLED");
+    return;
+  }
+  if (line == "AZORIA_WALLPAPER_CLOSE") { DisplayControl::noteInteraction(); Wallpaper::hide(); Serial.println("AZORIA_WALLPAPER_CLOSED"); return; }
   if (line == "AZORIA_DISPLAY_STATE") {
     Serial.printf("AZORIA_DISPLAY_STATE rotation=%u frame_rotation=%u\n",
                   Board::rotation(), Board::currentFrameBufferRotation());
