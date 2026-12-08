@@ -615,6 +615,7 @@ export class LanController {
           wallpaperHash: wallpaper?.sha256 || "",
           wallpaperSize: wallpaper?.size || 0,
           wallpaperKind: wallpaper?.kind || "",
+          wallpaperLibraryHash: this.wallpaper?.touchManifestHash(),
           ...this.music?.touchStatus(),
           wallpaperIdleMinutes: this.wallpaper?.settings().idleMinutes ?? 5,
           touchSleepEnabled: touchSleep ? touchSleepDeviceEnabled(touchSleep) : false,
@@ -669,6 +670,17 @@ export class LanController {
           ? { action: "seek", positionMs: Math.min(payload.positionMs as number, Number(state.musicDurationMs)) }
           : { action: requestAction } as MusicControlRequest)
         return this.json(response, 200, { accepted: true, ...this.music.touchStatus() })
+      }
+      if (request.method === "GET" && request.url === "/v1/wallpaper/library" && this.wallpaper) {
+        const body = this.wallpaper.touchManifest()
+        response.writeHead(200, { "Content-Type": "text/plain", "Content-Length": Buffer.byteLength(body), "Cache-Control": "no-store" })
+        response.end(body)
+        return
+      }
+      const asset = request.method === "GET" && /^\/v1\/wallpaper\/([0-9a-f]{64})$/.exec(request.url ?? "")
+      if (asset && this.wallpaper) {
+        this.wallpaper.stream(response, asset[1])
+        return
       }
       if (request.method === "GET" && request.url === "/v1/wallpaper") {
         if (!this.wallpaper) return this.json(response, 404, { ok: false, error: "wallpaper unavailable" })

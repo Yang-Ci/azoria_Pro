@@ -2,6 +2,7 @@
 #include "features/wallpaper/playback_clock.h"
 #include "features/wallpaper/jpeg_pixels.h"
 #include "features/wallpaper/frame_pixels.h"
+#include "features/wallpaper/offline_playlist.h"
 #include <JPEGDEC.h>
 
 #include <HTTPClient.h>
@@ -15,6 +16,7 @@
 #include <driver/spi_master.h>
 #include <esp_vfs_fat.h>
 #include <sdmmc_cmd.h>
+#include <algorithm>
 #include <atomic>
 #include <memory>
 #include <esp_heap_caps.h>
@@ -81,6 +83,25 @@ JPEGDEC *jpeg_decoder = nullptr;
 bool direct_presentation = false;
 uint16_t animation_row[480];
 String installed_hash;
+constexpr char kLibraryDir[] = "/yangci-wallpapers";
+constexpr char kManifest[] = "/yangci-wallpapers/list.txt";
+constexpr char kOldManifest[] = "/yangci-wallpapers/list.bak";
+constexpr char kNewManifest[] = "/yangci-wallpapers/list.tmp";
+constexpr char kAssetTemp[] = "/yangci-wallpapers/asset.tmp";
+constexpr size_t kMaxManifestBytes = 8192;
+OfflinePlaylist library;
+String library_revision;
+// A pre-library installation already owns an intact package on the card.
+// Include it in the cache in place, without a second network or disk copy.
+String legacy_tf_hash;
+uint32_t last_library_switch = 0;
+std::atomic<uint32_t> last_library_contact{0};
+
+String cachePath(const String &hash) {
+  if (!legacy_tf_hash.isEmpty() && hash == legacy_tf_hash) return kPackagePath;
+  return String(kLibraryDir) + "/" + hash + ".azw";
+}
+
 std::atomic<uint32_t> asset_revision{0};
 std::atomic<bool> sync_in_progress{false};
 std::atomic<bool> desktop_confirmed_empty{false};
@@ -128,7 +149,7 @@ size_t updateReplacementLimit() {
   // The caller separately needs the staging capacity while keeping both files.
   const size_t maximum = maxPackageSize();
   uint64_t reclaimable = 0;
-  if (total && !installed_hash.isEmpty()) {
+  if (total && library_revision.isEmpty() && !installed_hash.isEmpty()) {
     File current = storage->open(kPackagePath, "r");
     if (current) reclaimable = current.size();
   }
@@ -140,6 +161,7 @@ size_t updateReplacementLimit() {
 bool writeHash(const char *path, const String &hash) {
   File file = storage->open(path, "w");
   if (!file) return false;
+  file.setBufferSize(128);
   const bool written = file.print(hash) == hash.length();
   file.close();
   return written;
@@ -167,16 +189,6 @@ uint32_t readU32(const uint8_t *value) {
          (static_cast<uint32_t>(value[1]) << 8) |
          (static_cast<uint32_t>(value[2]) << 16) |
          (static_cast<uint32_t>(value[3]) << 24);
-}
-
-bool validHash(const String &hash) {
-  if (hash.length() != 64) return false;
-  for (size_t index = 0; index < hash.length(); ++index) {
-    const char value = hash[index];
-    if (!((value >= '0' && value <= '9') ||
-          (value >= 'a' && value <= 'f'))) return false;
-  }
-  return true;
 }
 
 bool readHeader(File &file, uint16_t &frames, uint16_t &delay,
@@ -216,6 +228,7 @@ bool readHeader(File &file, uint16_t &frames, uint16_t &delay,
 
 bool validatePackage(fs::FS &filesystem, const char *path) {
   File file = filesystem.open(path, "r");
+  if (file && using_sd) file.setBufferSize(512);
   uint16_t frames = 0;
   uint16_t delay = 0;
   uint16_t source_width = 0;
@@ -426,7 +439,7 @@ bool loadFirstFrame() {
     return false;
   }
   closePlaybackFileLocked();
-  playback_file = storage->open(kPackagePath, "r");
+  playback_file = storage->open(library_revision.isEmpty() ? String(kPackagePath) : cachePath(installed_hash), "r");
   uint16_t frames = 0;
   uint16_t delay = 0;
   uint16_t source_width = 0;
@@ -436,6 +449,7 @@ bool loadFirstFrame() {
                       prepareFrameLocked(0) &&
                       decodePreparedFrame(frames > 1, source_width);
   if (!loaded) closePlaybackFileLocked();
+  else Serial.printf("WALLPAPER_PLAYBACK,opened=%s,frames=%u,side=%u,storage=%s\n", installed_hash.c_str(), frames, source_width, storageKind());
   if (using_sd) clearSdStatusLed();
   xSemaphoreGive(storage_mutex);
   if (!loaded) {
@@ -507,7 +521,7 @@ bool prepareDownloadStorage(size_t size) {
 }
 
 bool download(const String &host, uint16_t port, const String &expected_hash,
-              size_t expected_size) {
+              size_t expected_size, bool cache_asset = false) {
   // Keep the transfer buffer out of the internal RAM used by networking.
   std::unique_ptr<uint8_t, decltype(&heap_caps_free)> buffer(
       static_cast<uint8_t *>(heap_caps_malloc(
@@ -519,10 +533,11 @@ bool download(const String &host, uint16_t port, const String &expected_hash,
   }
   WiFiClient client;
   HTTPClient http;
+  http.setReuse(false);
   http.setConnectTimeout(2500);
   http.setTimeout(15000);
   if (!http.begin(client, "http://" + host + ":" + String(port) +
-                              "/v1/wallpaper")) return false;
+                              "/v1/wallpaper" + (cache_asset ? "/" + expected_hash : String()))) return false;
   const int code = http.GET();
   if (code != 200 || (http.getSize() >= 0 &&
                       static_cast<size_t>(http.getSize()) != expected_size)) {
@@ -550,8 +565,9 @@ bool download(const String &host, uint16_t port, const String &expected_hash,
     const size_t wanted = min(kDownloadBufferSize,
                              min(available, expected_size - received));
     const int count = stream->readBytes(buffer.get(), wanted);
-    if (count > 0 && received == 0 && prepareDownloadStorage(expected_size)) {
-      file = storage->open(kTemporaryPath, "w");
+    if (count > 0 && received == 0 && (cache_asset || prepareDownloadStorage(expected_size))) {
+      file = storage->open(cache_asset ? kAssetTemp : kTemporaryPath, "w");
+      if (file && using_sd) file.setBufferSize(512);
     }
     if (count <= 0 || !file || file.write(buffer.get(), count) != static_cast<size_t>(count)) {
       ok = false;
@@ -581,7 +597,7 @@ bool copyFile(fs::FS &source_fs, fs::FS &target_fs, const char *source_path,
     return false;
   }
 
-  uint8_t buffer[4096];
+  uint8_t buffer[1024];
   bool ok = true;
   while (source.available() > 0 && ok) {
     const int count = source.read(buffer, sizeof(buffer));
@@ -846,6 +862,86 @@ bool tryMountSd() {
   return false;
 }
 
+// The committed list only references complete, hash-checked files. Keep its
+// predecessor until the replacement has been renamed into place on FAT.
+String readManifest(const char *path) {
+  if (!storage->exists(path)) return "";
+  File file = storage->open(path, "r");
+  if (file) file.setBufferSize(512);
+  if (!file || file.size() > kMaxManifestBytes) return "";
+  return file.readString();
+}
+
+void selectLocked(const String &hash) {
+  if (installed_hash == hash) return;
+  closePlaybackFileLocked();
+  installed_hash = hash;
+  asset_revision.fetch_add(1);
+  last_library_switch = millis();
+}
+
+void activateLibraryLocked(OfflinePlaylist &&plan, const String &revision) {
+  const bool was_legacy = library_revision.isEmpty();
+  library = std::move(plan);
+  library_revision = revision;
+  selectLocked(library.selected.hash);
+  if (was_legacy) asset_revision.fetch_add(1);  // Same hash, new storage path.
+  last_library_switch = millis();
+}
+
+bool cachedSizeMatches(const LibraryAsset &asset) {
+  if (asset.hash.isEmpty()) return true;
+  const String path = cachePath(asset.hash);
+  if (!storage->exists(path)) return false;
+  File file = storage->open(path, "r");
+  return file && file.size() == asset.size;
+}
+
+void restoreLibrary() {
+  for (const char *path : {kManifest, kOldManifest}) {
+    const String manifest = readManifest(path);
+    OfflinePlaylist plan;
+    if (!plan.parse(manifest) || !cachedSizeMatches(plan.selected) ||
+        !std::all_of(plan.items.begin(), plan.items.end(), cachedSizeMatches)) continue;
+    if (path == kOldManifest) {
+      storage->remove(kManifest);
+      if (!storage->rename(kOldManifest, kManifest)) continue;
+    }
+    activateLibraryLocked(std::move(plan), manifestDigest(manifest));
+    Serial.printf("WALLPAPER_LIBRARY,restored=%u,minutes=%u\n", unsigned(library.items.size()), library.minutes);
+    break;
+  }
+}
+
+bool ensureCached(const String &host, uint16_t port, const LibraryAsset &asset) {
+  if (asset.hash.isEmpty()) return true;
+  const String path = cachePath(asset.hash);
+  if (cachedSizeMatches(asset)) {
+    Serial.printf("WALLPAPER_LIBRARY,cached=%s,bytes=%u\n", asset.hash.c_str(), unsigned(asset.size));
+    return true;
+  }
+  if (storage->exists(path) && !storage->remove(path)) return false;
+  uint64_t total = 0, free = 0;
+  if (esp_vfs_fat_info(kSdMountPoint, &total, &free) != ESP_OK || free < asset.size + 4096) return false;
+  storage->remove(kAssetTemp);
+  if (!download(host, port, asset.hash, asset.size, true) ||
+      !validatePackage(*storage, kAssetTemp) || !storage->rename(kAssetTemp, path)) return false;
+  Serial.printf("WALLPAPER_LIBRARY,downloaded=%s,bytes=%u\n", asset.hash.c_str(), unsigned(asset.size));
+  return true;
+}
+
+void pruneCache(const OfflinePlaylist &plan) {
+  File dir = storage->open(kLibraryDir);
+  while (File file = dir.openNextFile()) {
+    const String name = file.name();
+    const String hash = name.substring(0, 64);
+    if (file.isDirectory() || name.length() != 68 || !name.endsWith(".azw") ||
+        !validHash(hash) || plan.contains(hash)) continue;
+    file.close();
+    storage->remove(String(kLibraryDir) + "/" + name);
+  }
+}
+
 }  // namespace
 
 bool begin() {
@@ -885,6 +981,10 @@ bool begin() {
     installed_hash = "";
     storage->remove(kPackagePath);
     storage->remove(kHashPath);
+  }
+  if (using_sd) {
+    legacy_tf_hash = installed_hash;
+    restoreLibrary();
   }
   updateReplacementLimit();
   if (using_sd) clearSdStatusLed();
@@ -992,6 +1092,18 @@ size_t packageLimit() {
 
 void refresh() {
   if (!is_active || !view || sync_in_progress.load()) return;
+  static uint32_t last_check = 0;
+  const uint32_t now = millis();
+  if (using_sd && now - last_check >= 1000) {
+    last_check = now;
+    if (now - last_library_contact.load() > 20000 && xSemaphoreTake(storage_mutex, 0) == pdTRUE) {
+      if (!sync_in_progress.load() && library.minutes &&
+          now - last_library_switch >= library.minutes * 60000UL) {
+        selectLocked(library.next(installed_hash));
+      }
+      xSemaphoreGive(storage_mutex);
+    }
+  }
   const uint32_t current_revision = asset_revision.load();
   if (shown_asset_revision != current_revision) {
     shown_asset_revision = current_revision;
@@ -1107,9 +1219,107 @@ void refresh() {
   }
 }
 
+bool hasOfflineLibrary() {
+  if (!filesystem_ready || !using_sd) return false;
+  xSemaphoreTake(storage_mutex, portMAX_DELAY);
+  const bool enabled = !library_revision.isEmpty();
+  xSemaphoreGive(storage_mutex);
+  return enabled;
+}
+
+bool useCachedSelection(const String &hash) {
+  if (!filesystem_ready || !using_sd || hash.isEmpty()) return false;
+  xSemaphoreTake(storage_mutex, portMAX_DELAY);
+  const bool known = !library_revision.isEmpty() && library.contains(hash);
+  if (known) {
+    selectLocked(hash);
+    last_library_contact.store(millis());
+  }
+  xSemaphoreGive(storage_mutex);
+  return known;
+}
+
+bool libraryCurrent(const String &revision) {
+  if (!filesystem_ready || !using_sd || !validHash(revision)) return false;
+  last_library_contact.store(millis());
+  xSemaphoreTake(storage_mutex, portMAX_DELAY);
+  const bool current = library_revision == revision;
+  if (current) selectLocked(library.selected.hash);
+  xSemaphoreGive(storage_mutex);
+  return current;
+}
+
+static String fetchManifest(const String &host, uint16_t port) {
+  WiFiClient client;
+  HTTPClient http;
+  http.setReuse(false);
+  http.setTimeout(5000);
+  if (!http.begin(client, "http://" + host + ":" + String(port) + "/v1/wallpaper/library") ||
+      http.GET() != 200 || http.getSize() <= 0 || http.getSize() > kMaxManifestBytes) return "";
+  return http.getString();
+}
+
+bool syncLibrary(const String &host, uint16_t port, const String &revision) {
+  const String manifest = fetchManifest(host, port);
+  OfflinePlaylist plan;
+  if (manifestDigest(manifest) != revision || !plan.parse(manifest) ||
+      (!storage->exists(kLibraryDir) && !storage->mkdir(kLibraryDir))) return false;
+  if (sync_in_progress.exchange(true)) return false;
+  xSemaphoreTake(storage_mutex, portMAX_DELAY);
+  closePlaybackFileLocked();
+  xSemaphoreGive(storage_mutex);
+  bool ok = ensureCached(host, port, plan.selected);
+  for (const auto &asset : plan.items) {
+    if (!ok) break;
+    if (asset.hash != plan.selected.hash) ok = ensureCached(host, port, asset);
+  }
+  if (ok) {
+    ok = writeHash(kNewManifest, manifest);
+    if (ok && storage->exists(kManifest)) {
+      storage->remove(kOldManifest);
+      ok = storage->rename(kManifest, kOldManifest);
+    }
+    if (ok) ok = storage->rename(kNewManifest, kManifest);
+    if (!ok && !storage->exists(kManifest) && storage->exists(kOldManifest))
+      storage->rename(kOldManifest, kManifest);
+  }
+  if (ok) {
+    storage->remove(kOldManifest);
+    pruneCache(plan);
+  }
+  storage->remove(kAssetTemp);
+  xSemaphoreTake(storage_mutex, portMAX_DELAY);
+  if (ok) activateLibraryLocked(std::move(plan), revision);
+  asset_revision.fetch_add(1);
+  updateReplacementLimit();
+  clearSdStatusLed();
+  xSemaphoreGive(storage_mutex);
+  sync_in_progress.store(false);
+  Serial.printf("WALLPAPER_LIBRARY,committed=%d,revision=%s\n", ok, revision.c_str());
+  return ok;
+}
+
 bool sync(const String &host, uint16_t port, const String &sha256,
           size_t size) {
   if (!filesystem_ready || host.isEmpty()) return false;
+  // Older desktops only publish a single wallpaper. Restore that storage
+  // layout while retaining the cached files for the next capable desktop.
+  if (hasOfflineLibrary()) {
+    xSemaphoreTake(storage_mutex, portMAX_DELAY);
+    storage->remove(kOldManifest);
+    const bool removed = !storage->exists(kManifest) || storage->remove(kManifest);
+    if (removed) {
+      closePlaybackFileLocked();
+      library = OfflinePlaylist{};
+      library_revision = "";
+      File hash_file = storage->open(kHashPath, "r");
+      installed_hash = hash_file ? hash_file.readString() : String();
+      if (!storage->exists(kPackagePath)) installed_hash = "";
+      asset_revision.fetch_add(1);
+    }
+    xSemaphoreGive(storage_mutex);
+    if (!removed) return false;
+  }
   if (sha256.isEmpty() && size == 0) {
     if (currentHash().isEmpty()) return true;
     if (sync_in_progress.exchange(true)) return false;
@@ -1118,6 +1328,7 @@ bool sync(const String &host, uint16_t port, const String &sha256,
     storage->remove(kPackagePath);
     storage->remove(kHashPath);
     installed_hash = "";
+    legacy_tf_hash = "";
     updateReplacementLimit();
     asset_revision.fetch_add(1);
     if (using_sd) clearSdStatusLed();
@@ -1161,6 +1372,7 @@ bool sync(const String &host, uint16_t port, const String &sha256,
   if (committed && had_previous) committed = storage->remove(kPreviousPath);
   if (committed) {
     installed_hash = sha256;
+    if (using_sd) legacy_tf_hash = sha256;
     storage->remove(kPreviousHash);
   } else if (!restorePrevious()) {
     filesystem_ready = false;

@@ -302,3 +302,24 @@ test('30 fps packages validate, persist and restore without relaxing legacy timi
   invalid.writeUInt16LE(33, 10)
   await assert.rejects(manager.upload({ name: 'old.mp4', kind: 'video', data: invalid }), /类型与动画帧不匹配/)
 })
+
+test('TF playlist publishes ordered asset hashes and serves inactive packages unchanged', async t => {
+  const { manager, upload } = await fixture(t)
+  const a = await upload('a.jpg', 0x11)
+  const b = await upload('b.jpg', 0x22)
+  const settings = { enabled: true, intervalMinutes: 5, order: 'sequential', playlist: [a.id, b.id], schedules: [] }
+  await manager.setPlayback(settings)
+  const record = item => item.id + ' ' + item.size
+  const manifest = ['AZWL1 5 0', record(b), record(a), record(b), ''].join('\n')
+  assert.equal(manager.touchManifest(), manifest)
+  assert.equal(manager.touchManifestHash(), createHash('sha256').update(manifest).digest('hex'))
+  const server = createServer((_request, response) => manager.stream(response, a.id))
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  t.after(() => new Promise(resolve => server.close(resolve)))
+  const response = await fetch('http://127.0.0.1:' + server.address().port)
+  assert.deepEqual(Buffer.from(await response.arrayBuffer()), wallpaperPackage(1, 0, 0x11))
+  await manager.setPlayback({ ...settings, order: 'random', playlist: [b.id, a.id] })
+  assert.equal(manager.touchManifest(), ['AZWL1 5 1', record(b), record(b), record(a), ''].join('\n'))
+  await manager.remove()
+  assert.equal(manager.touchManifest(), ['AZWL1 0 1', '-', record(b), record(a), ''].join('\n'))
+})

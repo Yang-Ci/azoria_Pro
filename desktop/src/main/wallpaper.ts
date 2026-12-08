@@ -382,8 +382,25 @@ export class WallpaperManager {
     this.error = null
   }
 
-  stream(response: ServerResponse): void {
-    const info = this.items.find(item => item.id === this.activeId)
+  // Line-oriented so Touch can parse the bounded manifest without a JSON DOM.
+  touchManifest(): string {
+    const active = this.info()
+    const entry = (item: WallpaperInfo) => `${item.sha256} ${item.size}`
+    const byId = new Map(this.items.map(item => [item.id, item]))
+    const playlist = this.playback.playlist.map(id => entry(byId.get(id)!))
+    return [
+      `AZWL1 ${this.playback.enabled ? this.playback.intervalMinutes : 0} ${this.playback.order === "random" ? 1 : 0}`,
+      active ? entry(active) : "-", ...playlist, "",
+    ].join("\n")
+  }
+
+  touchManifestHash(): string | undefined {
+    if (this.loadFailed) return undefined
+    return createHash("sha256").update(this.touchManifest()).digest("hex")
+  }
+
+  stream(response: ServerResponse, id = this.activeId): void {
+    const info = this.items.find(item => item.id === id)
     if (!info) {
       response.writeHead(404, { "Content-Type": "application/json", "Cache-Control": "no-store" })
       response.end(JSON.stringify({ ok: false, error: "wallpaper not found" }))

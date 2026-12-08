@@ -18,6 +18,10 @@ String currentHash();
 const char *storageKind();
 size_t packageLimit();
 void refresh();
+bool hasOfflineLibrary();
+bool useCachedSelection(const String &hash);
+bool libraryCurrent(const String &revision);
+bool syncLibrary(const String &host, uint16_t port, const String &revision);
 bool sync(const String &host, uint16_t port, const String &sha256,
           size_t size);
 

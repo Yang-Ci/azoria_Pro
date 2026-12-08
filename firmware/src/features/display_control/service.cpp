@@ -11,6 +11,7 @@
 #include <freertos/semphr.h>
 #include <mbedtls/base64.h>
 #include <esp_heap_caps.h>
+#include <freertos/idf_additions.h>
 
 #include "services/ble_transport.h"
 #include "services/usb_provisioning.h"
@@ -620,30 +621,43 @@ void registerDevice() {
 
 // Only the remote task submits work. The worker owns this snapshot until it
 // publishes completion, even if discovery changes the desktop address.
-void scheduleWallpaper(const String &hash, int size) {
-  static String job_host, job_hash;
+void scheduleWallpaper(const String &hash, int size, const String &library_revision) {
+  static String job_host, job_hash, job_library;
   static uint16_t job_port;
   static size_t job_size;
   static uint32_t last_attempt;
   static std::atomic<bool> busy{false}, updated{false};
   if (busy.load()) return;
   if (updated.exchange(false)) registerDevice();
-  if (size < 0 || (size == 0) != hash.isEmpty() ||
-      Wallpaper::currentHash() == hash) return;
+  const bool use_library = library_revision.length() == 64 && strcmp(Wallpaper::storageKind(), "tf") == 0;
+  if (use_library) {
+    if (Wallpaper::libraryCurrent(library_revision)) return;
+  } else if (size < 0 || (size == 0) != hash.isEmpty() ||
+             Wallpaper::useCachedSelection(hash) ||
+             (!Wallpaper::hasOfflineLibrary() && Wallpaper::currentHash() == hash)) return;
   if (job_host == remote_config.host && job_port == remote_config.port &&
-      job_hash == hash && millis() - last_attempt < 30000) return;
+      job_hash == hash && job_library == (use_library ? library_revision : String()) && millis() - last_attempt < 30000) return;
   job_host = remote_config.host;
   job_port = remote_config.port;
   job_hash = hash;
   job_size = size;
+  job_library = use_library ? library_revision : String();
   last_attempt = millis();
   busy.store(true);
   auto run = [](void *) {
-    updated.store(Wallpaper::sync(job_host, job_port, job_hash, job_size));
+    const bool cache_job = !job_library.isEmpty();
+    updated.store(cache_job ? Wallpaper::syncLibrary(job_host, job_port, job_library)
+                            : Wallpaper::sync(job_host, job_port, job_hash, job_size));
     busy.store(false);
-    vTaskDelete(nullptr);
+    if (cache_job) vTaskDeleteWithCaps(nullptr);
+    else vTaskDelete(nullptr);
   };
-  if (xTaskCreate(run, "wallpaper-sync", kWallpaperTaskStackSize, nullptr, 1, nullptr) != pdPASS) {
+  // SD jobs never program onboard flash. Keep their stack in PSRAM so the
+  // Wi-Fi driver still has contiguous internal RAM for receiving the file.
+  const BaseType_t created = use_library
+      ? xTaskCreateWithCaps(run, "wallpaper-library", 8192, nullptr, 1, nullptr, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)
+      : xTaskCreate(run, "wallpaper-sync", kWallpaperTaskStackSize, nullptr, 1, nullptr);
+  if (created != pdPASS) {
     busy.store(false);
     Serial.println("WALLPAPER_SYNC,worker=unavailable");
   }
@@ -975,7 +989,8 @@ bool readStatus() {
       (wallpaper_size == 0) == wallpaper_hash.isEmpty()) {
     Wallpaper::setDesktopWallpaperSelected(!wallpaper_hash.isEmpty());
     if (WiFi.status() == WL_CONNECTED && !remote_config.host.isEmpty()) {
-      scheduleWallpaper(wallpaper_hash, wallpaper_size);
+      if (jsonString(response, "transport", "") != "ble" || !Wallpaper::hasOfflineLibrary())
+        scheduleWallpaper(wallpaper_hash, wallpaper_size, jsonString(response, "wallpaperLibraryHash", ""));
     }
   }
   return true;
