@@ -1,4 +1,5 @@
 #include "features/touch_extras/store.h"
+#include "platform/card_reader.h"
 #include <mbedtls/sha256.h>
 #include <freertos/semphr.h>
 
@@ -141,10 +142,11 @@ bool readMemory(int i, MemoryCard &card, uint16_t *cover) {
   if (!sd) return false;
   xSemaphoreTake(mutex,portMAX_DELAY);
   File f = sd->open(kFile);
+  if (f) f.setBufferSize(512);
   uint16_t sizes[4]{};
   bool ok = i>=0 && i<index.count && f && f.seek(index.offset[i]) && header(f,sizes) &&
             readText(f,sizes[0],card.date) && readText(f,sizes[1],card.title) && readText(f,sizes[2],card.detail);
-  card.cover = ok && sizes[3] && cover && f.read(reinterpret_cast<uint8_t *>(cover),sizes[3])==sizes[3];
+  card.cover = ok && sizes[3] && cover && readCardPixels(f,reinterpret_cast<uint8_t *>(cover),sizes[3]);
   f.close();
   xSemaphoreGive(mutex);
   return ok;
@@ -153,9 +155,10 @@ bool loadPet(uint8_t *frames) {
   if (!sd || !frames) return false;
   if (sd->exists(kPet)) {
     File f=sd->open(kPet);
+    if (f) f.setBufferSize(512);
     char magic[4];
     if (!f || f.size()!=4+6*kFrame || f.readBytes(magic,4)!=4 || memcmp(magic,"YCP1",4) ||
-        f.read(frames,6*kFrame)!=6*kFrame) return false;
+        !readCardPixels(f,frames,6*kFrame)) return false;
     for (int i=0;i<6*kFrame;++i) if (frames[i]>7) return false;
     return true;
   }

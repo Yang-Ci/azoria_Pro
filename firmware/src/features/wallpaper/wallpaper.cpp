@@ -6,6 +6,7 @@
 #include <JPEGDEC.h>
 #include "features/wallpaper/album_view.h"
 #include "platform/touch_samples.h"
+#include "platform/card_reader.h"
 #include "features/touch_extras/store.h"
 
 #include <HTTPClient.h>
@@ -312,8 +313,10 @@ bool readCompressedFrame(File &file) {
   const uint32_t size = readU32(size_bytes);
   if (size < 128 || size > kMaxFrameSize ||
       static_cast<size_t>(file.position()) + size > file.size() ||
-      !ensureCompressedCapacity(size) ||
-      file.read(compressed, size) != size) return false;
+      !ensureCompressedCapacity(size)) return false;
+  if (using_sd) {
+    if (!readCardPixels(file, compressed, size)) return false;
+  } else if (file.read(compressed, size) != size) return false;
   compressed_size = size;
   next_frame_offset = file.position();
   return true;
@@ -449,6 +452,7 @@ bool loadFirstFrame() {
   }
   closePlaybackFileLocked();
   playback_file = storage->open(library_revision.isEmpty() ? String(kPackagePath) : cachePath(installed_hash), "r");
+  if (using_sd && playback_file) playback_file.setBufferSize(512);
   uint16_t frames = 0;
   uint16_t delay = 0;
   uint16_t source_width = 0;
