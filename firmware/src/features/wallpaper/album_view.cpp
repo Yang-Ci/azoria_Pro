@@ -1,21 +1,19 @@
 #include "features/wallpaper/album_view.h"
-#include "ui/assets/app_fonts.h"
+#include "ui/album_controls.h"
 
 namespace Wallpaper::AlbumView {
 namespace {
 lv_obj_t *panel, *counter, *pin_label, *back, *forward;
 lv_obj_t *cards[2], *covers[2], *captions[2];
 AlbumPage page;
-constexpr uint32_t kInk = 0xeef4f7, kAccent = 0x8ee3ce;
+using namespace AlbumControls;
 
-lv_obj_t *box(lv_obj_t *parent, int x, int y, int w, int h, uint32_t color) {
+lv_obj_t *box(lv_obj_t *parent, int x, int y, int w, int h) {
   lv_obj_t *obj = lv_obj_create(parent);
   lv_obj_remove_style_all(obj);
   lv_obj_clear_flag(obj, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_GESTURE_BUBBLE);
   lv_obj_set_pos(obj, x, y);
   lv_obj_set_size(obj, w, h);
-  lv_obj_set_style_bg_opa(obj, LV_OPA_COVER, 0);
-  lv_obj_set_style_bg_color(obj, lv_color_hex(color), 0);
   return obj;
 }
 
@@ -27,41 +25,35 @@ lv_obj_t *label(lv_obj_t *parent, const char *text, const lv_font_t *font, uint3
   return obj;
 }
 
-lv_obj_t *button(int x, int y, int w, int h, const char *text, lv_event_cb_t handler) {
-  lv_obj_t *obj = box(panel, x, y, w, h, 0x233039);
-  lv_obj_set_style_radius(obj, 12, 0);
-  lv_obj_center(label(obj, text, &azoria_font_zh_16, kInk));
-  lv_obj_add_event_cb(obj, handler, LV_EVENT_CLICKED, nullptr);
-  return obj;
-}
-
 void turnPage(lv_event_t *event) {
   const int step = lv_event_get_target(event) == back ? -1 : 1;
   show(lv_obj_get_parent(panel), page.first / 2 + step);
 }
 
 void build(lv_obj_t *parent) {
-  panel = box(parent, 0, 0, 480, 480, 0x10171b);
-  lv_obj_set_pos(label(panel, "动态相册", &azoria_font_zh_28, kInk), 24, 24);
-  button(365, 16, 92, 50, "返回", [](lv_event_t *) { resumeAlbumPlayback(); });
+  panel = box(parent, 0, 0, 480, 480);
+  lv_obj_set_style_bg_color(panel, lv_color_hex(background), 0);
+  lv_obj_set_style_bg_opa(panel, LV_OPA_COVER, 0);
+  lv_obj_set_pos(label(panel, "动态相册", &azoria_font_zh_28, ink), 24, 24);
+  button(panel, LV_SYMBOL_LEFT, 365, 16, 92, 50, [](lv_event_t *) { resumeAlbumPlayback(); }, &lv_font_montserrat_18);
   for (int i = 0; i < 2; ++i) {
-    cards[i] = box(panel, 20 + i * 226, 96, 214, 220, 0x1e2b32);
-    lv_obj_set_style_radius(cards[i], 12, 0);
+    cards[i] = box(panel, 20 + i * 226, 96, 214, 220);
+    lv_obj_set_style_opa(cards[i], LV_OPA_60, LV_STATE_PRESSED);
     covers[i] = lv_img_create(cards[i]);
     lv_obj_clear_flag(covers[i], LV_OBJ_FLAG_CLICKABLE);
-    captions[i] = label(cards[i], "", &azoria_font_zh_16, kInk);
+    captions[i] = label(cards[i], "", &azoria_font_zh_16, ink);
     lv_obj_set_pos(captions[i], 14, 185);
     lv_obj_add_event_cb(cards[i], [](lv_event_t *e) {
       const int slot = lv_event_get_target(e) == cards[0] ? 0 : 1;
       chooseAlbumTile(page.tiles[slot].hash);
     }, LV_EVENT_CLICKED, nullptr);
   }
-  back = button(20, 332, 74, 50, "上一页", turnPage);
-  forward = button(386, 332, 74, 50, "下一页", turnPage);
-  counter = label(panel, "", &lv_font_montserrat_18, 0xabc0c6);
-  lv_obj_t *pin = button(20, 402, 440, 56, "", [](lv_event_t *) { toggleAlbumPin(); });
+  back = button(panel, "上一页", 20, 332, 74, 50, turnPage);
+  forward = button(panel, "下一页", 386, 332, 74, 50, turnPage);
+  counter = label(panel, "", &lv_font_montserrat_18, secondary);
+  lv_obj_t *pin = button(panel, "", 20, 402, 440, 56, [](lv_event_t *) { toggleAlbumPin(); });
   pin_label = lv_obj_get_child(pin, 0);
-  lv_obj_set_style_text_color(pin_label, lv_color_hex(kAccent), 0);
+  lv_obj_set_style_text_color(pin_label, lv_color_hex(accent), 0);
 }
 }  // namespace
 
@@ -85,12 +77,14 @@ bool show(lv_obj_t *parent, int requested) {
       lv_obj_clear_flag(covers[i], LV_OBJ_FLAG_HIDDEN);
     } else lv_obj_add_flag(covers[i], LV_OBJ_FLAG_HIDDEN);
     lv_label_set_text_fmt(captions[i], tile.selected ? "%02d   当前" : "%02d", page.first + i + 1);
-    lv_obj_set_style_text_color(captions[i], lv_color_hex(tile.selected ? kAccent : kInk), 0);
+    lv_obj_set_style_text_color(captions[i], lv_color_hex(tile.selected ? accent : ink), 0);
   }
   lv_label_set_text(pin_label, page.pinned ? "解除锁定" : "锁定当前壁纸");
   lv_obj_center(pin_label);
   lv_label_set_text_fmt(counter, "%d / %d", page.first / 2 + 1, (page.count + 1) / 2);
   lv_obj_align(counter, LV_ALIGN_TOP_MID, 0, 347);
+  if (page.count <= 2) lv_obj_add_flag(counter, LV_OBJ_FLAG_HIDDEN);
+  else lv_obj_clear_flag(counter, LV_OBJ_FLAG_HIDDEN);
   if (page.first == 0) lv_obj_add_flag(back, LV_OBJ_FLAG_HIDDEN);
   else lv_obj_clear_flag(back, LV_OBJ_FLAG_HIDDEN);
   if (page.first + 2 >= page.count) lv_obj_add_flag(forward, LV_OBJ_FLAG_HIDDEN);
