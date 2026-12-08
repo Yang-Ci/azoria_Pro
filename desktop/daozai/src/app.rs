@@ -113,6 +113,7 @@ impl Env {
 /// 交给外壳执行的副作用。
 #[derive(Clone, Debug, PartialEq)]
 pub enum Cmd {
+    SaveTouchMemory(String, String),
     DisplayControl { control: &'static str, value: u32 },
     Media(Transport),
     Open(PathBuf),
@@ -1512,6 +1513,27 @@ impl App {
     // ---------------------------------------------------------------
     fn panel_body(&mut self, c: &Card, env: &Env, cmds: &mut Vec<Cmd>) {
         if env.display.is_some() {
+            let save = c.hit(293.0, 4.0, 48.0, 28.0, "touch-memory").on_hover_text("收藏到 Touch 回忆相册");
+            c.text(317.0, 22.0, "收藏", 12.0, W::Semibold, theme::GRAY, H::Center);
+            if save.clicked() {
+                let (title, detail) = if self.display_page {
+                    let display = env.display.as_ref().unwrap();
+                    (display.name.clone(), format!("亮度 {}% · 音量 {}%", display.brightness, display.volume))
+                } else {
+                    let detail = match self.page {
+                        0 => [env.media.title.as_str(), env.media.artist.as_str()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · "),
+                        1 => format!("{} · 剩余 {} 分钟", self.pomo.phase.label(), (self.pomo.remaining / 60.0).ceil() as u32),
+                        2 => format!("{} / {} mL", self.water.drunk_ml, self.water.goal_ml),
+                        3 => format!("置物架中有 {} 件物品", self.shelf.items.len()),
+                        4 => self.todos.items.iter().find(|t| t.done_on.is_none()).map(|t| t.text.clone()).unwrap_or_else(|| "待办已完成".into()),
+                        5 => format!("最近 {} 封邮件", self.mail.recent.len()),
+                        6 => env.display.as_ref().unwrap().api_balance.clone(),
+                        _ => self.calendar.view.day.to_string(),
+                    };
+                    (PAGE_NAMES[self.page].into(), if detail.is_empty() {env.date.clone()} else {detail})
+                };
+                cmds.push(Cmd::SaveTouchMemory(title, detail));
+            }
             let display = c.hit(344.0,4.0,28.0,28.0,"yangci-display").on_hover_text("显示器控制");
             let (hover,_) = c.hover_t(&display);
             c.circle(358.0,18.0,13.0,Color32::from_white_alpha((hover*24.0) as u8));

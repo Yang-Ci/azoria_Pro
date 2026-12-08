@@ -365,6 +365,9 @@ impl eframe::App for Shell {
                     if let Some(bridge)=&self.yangci { bridge.media_control(t,env.media.playing); }
                     else { std::thread::spawn(move || smtc::control(t)); }
                 }
+                Cmd::SaveTouchMemory(title, detail) => {
+                    if let Some(bridge) = &self.yangci { bridge.save_memory(&title, &detail); }
+                }
                 Cmd::DisplayControl { control, value } => { if let Some(bridge)=&self.yangci { bridge.display_control(control,value); } }
                 Cmd::Open(p) => {if let Err(e)=open_path(&p){self.app.say(e);}},
                 Cmd::OpenUrl(url)=>{

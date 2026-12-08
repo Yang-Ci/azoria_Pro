@@ -34,7 +34,7 @@ impl Bridge {
     }
     pub fn poll(&mut self) -> Option<Lyrics> {
         let mut latest=None;
-        while let Ok(value)=self.rx.try_recv(){if let Some(error)=value["error"].as_str(){self.error=Some(error.to_string());}else if value["command"].as_str()==Some("open-settings"){self.settings_requested=true;}else{latest=Some(value);}}
+        while let Ok(value)=self.rx.try_recv(){if let Some(error)=value["notice"].as_str().or_else(||value["error"].as_str()){self.error=Some(error.to_string());}else if value["command"].as_str()==Some("open-settings"){self.settings_requested=true;}else{latest=Some(value);}}
         let value=latest?;
         self.usage=value["usage"].clone();
         self.autostart=value["startAtLogin"].as_bool();
@@ -68,6 +68,9 @@ impl Bridge {
         Some(Lyrics {synced:!lines.is_empty(),lines})
     }
     fn send(value: Value) { let mut out=std::io::stdout().lock(); let _=writeln!(out,"{value}"); let _=out.flush(); }
+    pub fn save_memory(&self, title: &str, detail: &str) {
+        Self::send(json!({"type":"save-memory", "title":title.chars().take(64).collect::<String>(), "detail":detail.chars().take(250).collect::<String>()}));
+    }
     pub fn display_control(&self, control: &str, value:u32) {Self::send(json!({"type":"monitor","control":control,"value":value}));}
     pub fn notify(&self,title:&str,body:&str,sound:bool) {Self::send(json!({"type":"notification","title":title.chars().take(100).collect::<String>(),"body":body.chars().take(500).collect::<String>(),"sound":sound}));}
     pub fn set_autostart(&self, enabled:bool) {Self::send(json!({"type":"autostart","enabled":enabled}));}

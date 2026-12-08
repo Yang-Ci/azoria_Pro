@@ -13,6 +13,7 @@
 #include "features/display_control/computer_view.h"
 #include "features/display_control/power_view.h"
 #include "features/wallpaper/wallpaper.h"
+#include "features/touch_extras/view.h"
 #include "platform/board.h"
 #include "ui/assets/app_fonts.h"
 #include "ui/assets/icons.h"
@@ -71,7 +72,6 @@ constexpr int kNavigationTapSlop = 10;
 bool controls_enabled = false;
 int current_backlight_percent = 86;
 uint32_t last_interaction_at = 0;
-bool wallpaper_exit_requested = false;
 bool touch_sleep_applied = false;
 uint32_t touch_sleep_wake_until = 0;
 lv_obj_t *music_view = nullptr;
@@ -767,7 +767,6 @@ void tryOpenWallpaper() {
 }
 
 void wallpaperClicked(lv_event_t *) {
-  wallpaper_exit_requested = false;
   Wallpaper::hide();
   last_interaction_at = millis();
   scheduleFullRedraw();
@@ -979,6 +978,13 @@ void navigationEntryEvent(lv_event_t *event) {
   if (code == LV_EVENT_PRESS_LOST) {
     navigation_tap_pending = false;
     navigation_press_target = nullptr;
+    return;
+  }
+  if (code == LV_EVENT_LONG_PRESSED && navigation_tap_pending && input &&
+      !strcmp(static_cast<HomeEntry *>(lv_event_get_user_data(event))->title, "壁纸")) {
+    navigation_tap_pending = false;
+    lv_indev_wait_release(input);
+    openTouchExtras();
     return;
   }
   if (code != LV_EVENT_PRESSING && code != LV_EVENT_RELEASED &&
@@ -1422,6 +1428,15 @@ void setControlsEnabled(bool enabled) {
 
 }  // namespace
 
+void openTouchExtras() {
+  if (!controls) return;
+  Wallpaper::hide();
+  hideBacklightPanel();
+  noteInteraction();
+  TouchExtras::show(controls);
+  scheduleFullRedraw();
+}
+
 void openHomeWallpaper() {
   if (!wallpaper_hint || Wallpaper::active() || music_view_active ||
       UsageView::active() || ComputerView::active() || PowerView::active()) return;
@@ -1598,7 +1613,6 @@ void showScreen() {
   setControlsEnabled(false);
   last_interaction_at = millis();
   wallpaper_open_pending = false;
-  wallpaper_exit_requested = false;
   touch_sleep_applied = false;
 }
 
@@ -1609,6 +1623,7 @@ void refresh() {
   applyTouchSleep(touchSleepActive(state) &&
       (touch_sleep_wake_until==0 || static_cast<int32_t>(millis()-touch_sleep_wake_until)>=0));
   if (touch_sleep_applied) return;
+  if (TouchExtras::visible()) { TouchExtras::refresh(state.online && state.music_playing); return; }
   if (!lv_obj_has_flag(wallpaper_hint, LV_OBJ_FLAG_HIDDEN) &&
       static_cast<int32_t>(millis() - wallpaper_hint_until) >= 0) {
     if (wallpaper_open_pending && !Wallpaper::active() && !music_view_active &&
@@ -1618,11 +1633,6 @@ void refresh() {
       wallpaper_open_pending = false;
       lv_obj_add_flag(wallpaper_hint, LV_OBJ_FLAG_HIDDEN);
     }
-  }
-  if (wallpaper_exit_requested) {
-    wallpaper_exit_requested = false;
-    Wallpaper::hide();
-    scheduleFullRedraw();
   }
   if (!Wallpaper::active() && !music_view_active && !UsageView::active() && !ComputerView::active() && !PowerView::active() &&
       wallpaper_idle_minutes > 0 &&
@@ -1830,7 +1840,6 @@ void noteInteraction() {
     wallpaper_open_pending = false;
     lv_obj_add_flag(wallpaper_hint, LV_OBJ_FLAG_HIDDEN);
   }
-  if (Wallpaper::active()) wallpaper_exit_requested = true;
   if (touch_sleep_wake_until) touch_sleep_wake_until=millis()+30000;
 }
 

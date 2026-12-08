@@ -31,6 +31,7 @@ export class IslandWindow {
     snapshot(): Promise<IslandSnapshot>
     monitor(control: "brightness" | "volume", value: number): Promise<unknown>
     music(request: MusicControlRequest): Promise<unknown>
+    saveMemory?(title: string, detail: string): Promise<void>
     notify(title: string, body: string, sound: boolean): void
     setAutostart(enabled: boolean): Promise<unknown>
     stopped?(): void
@@ -161,6 +162,11 @@ export class IslandWindow {
         if (msg.type === "monitor" && ["brightness", "volume"].includes(msg.control) && Number.isInteger(msg.value) && msg.value >= 0 && msg.value <= 100) void Promise.resolve().then(() => this.services!.monitor(msg.control, msg.value)).catch(failed)
         if (msg.type === "music" && msg.request && (["play", "pause", "previous", "next"].includes(msg.request.action) || (msg.request.action === "seek" && Number.isFinite(msg.request.positionMs) && msg.request.positionMs >= 0))) void Promise.resolve().then(() => this.services!.music(msg.request)).catch(failed)
         if (!mirror && msg.type === "notification" && typeof msg.title === "string" && typeof msg.body === "string" && typeof msg.sound === "boolean") this.services!.notify(msg.title.slice(0, 100), msg.body.slice(0, 500), msg.sound)
+        if (msg.type === "save-memory" && typeof msg.title === "string" && typeof msg.detail === "string") {
+          void this.services!.saveMemory?.(msg.title, msg.detail).then(() => {
+            if (this.natives.get(id)?.child === child && !child.stdin.destroyed) child.stdin.write('{"notice":"已收藏到 Touch 回忆相册"}\n')
+          }).catch(failed)
+        }
         if (msg.type === "autostart" && typeof msg.enabled === "boolean") void Promise.resolve().then(() => this.services!.setAutostart(msg.enabled)).catch(failed)
       } catch { /* Ignore invalid child messages. */ }
     })

@@ -17,6 +17,7 @@
 #include "services/usb_provisioning.h"
 #include "features/display_control/screen.h"
 #include "features/wallpaper/wallpaper.h"
+#include "features/touch_extras/store.h"
 
 namespace DisplayControl {
 namespace {
@@ -621,8 +622,9 @@ void registerDevice() {
 
 // Only the remote task submits work. The worker owns this snapshot until it
 // publishes completion, even if discovery changes the desktop address.
-void scheduleWallpaper(const String &hash, int size, const String &library_revision) {
-  static String job_host, job_hash, job_library;
+void scheduleWallpaper(const String &hash, int size, const String &library_revision, const String &memory_hash, int memory_size) {
+  static String job_host, job_hash, job_library, job_token;
+  static bool memory_job;
   static uint16_t job_port;
   static size_t job_size;
   static uint32_t last_attempt;
@@ -630,23 +632,28 @@ void scheduleWallpaper(const String &hash, int size, const String &library_revis
   if (busy.load()) return;
   if (updated.exchange(false)) registerDevice();
   const bool use_library = library_revision.length() == 64 && strcmp(Wallpaper::storageKind(), "tf") == 0;
-  if (use_library) {
-    if (Wallpaper::libraryCurrent(library_revision)) return;
-  } else if (size < 0 || (size == 0) != hash.isEmpty() ||
-             Wallpaper::useCachedSelection(hash) ||
-             (!Wallpaper::hasOfflineLibrary() && Wallpaper::currentHash() == hash)) return;
-  if (job_host == remote_config.host && job_port == remote_config.port &&
-      job_hash == hash && job_library == (use_library ? library_revision : String()) && millis() - last_attempt < 30000) return;
+  const bool wallpaper_needed = use_library ? !Wallpaper::libraryCurrent(library_revision) :
+      size >= 0 && (size == 0) == hash.isEmpty() && !Wallpaper::useCachedSelection(hash) &&
+      (Wallpaper::hasOfflineLibrary() || Wallpaper::currentHash() != hash);
+  const bool fetch_memory = !wallpaper_needed && TouchExtras::available() && memory_hash.length() == 64 &&
+      memory_size >= 6 && memory_size <= 1500000 && memory_hash != TouchExtras::memoryHash();
+  if (!wallpaper_needed && !fetch_memory) return;
+  const String wanted = fetch_memory ? memory_hash : hash;
+  if (job_host == remote_config.host && job_port == remote_config.port && memory_job == fetch_memory &&
+      job_hash == wanted && job_library == (use_library ? library_revision : String()) && millis() - last_attempt < 30000) return;
   job_host = remote_config.host;
   job_port = remote_config.port;
-  job_hash = hash;
-  job_size = size;
+  job_hash = wanted;
+  memory_job = fetch_memory;
+  job_token = fetch_memory ? remote_config.token : String();
+  job_size = fetch_memory ? memory_size : size;
   job_library = use_library ? library_revision : String();
   last_attempt = millis();
   busy.store(true);
   auto run = [](void *) {
-    const bool cache_job = !job_library.isEmpty();
-    updated.store(cache_job ? Wallpaper::syncLibrary(job_host, job_port, job_library)
+    const bool cache_job = memory_job || !job_library.isEmpty();
+    updated.store(memory_job ? Wallpaper::syncMemories(job_host, job_port, job_token, job_hash, job_size) :
+                  cache_job ? Wallpaper::syncLibrary(job_host, job_port, job_library)
                             : Wallpaper::sync(job_host, job_port, job_hash, job_size));
     busy.store(false);
     if (cache_job) vTaskDeleteWithCaps(nullptr);
@@ -654,7 +661,7 @@ void scheduleWallpaper(const String &hash, int size, const String &library_revis
   };
   // SD jobs never program onboard flash. Keep their stack in PSRAM so the
   // Wi-Fi driver still has contiguous internal RAM for receiving the file.
-  const BaseType_t created = use_library
+  const BaseType_t created = use_library || memory_job
       ? xTaskCreateWithCaps(run, "wallpaper-library", 8192, nullptr, 1, nullptr, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)
       : xTaskCreate(run, "wallpaper-sync", kWallpaperTaskStackSize, nullptr, 1, nullptr);
   if (created != pdPASS) {
@@ -990,7 +997,8 @@ bool readStatus() {
     Wallpaper::setDesktopWallpaperSelected(!wallpaper_hash.isEmpty());
     if (WiFi.status() == WL_CONNECTED && !remote_config.host.isEmpty()) {
       if (jsonString(response, "transport", "") != "ble" || !Wallpaper::hasOfflineLibrary())
-        scheduleWallpaper(wallpaper_hash, wallpaper_size, jsonString(response, "wallpaperLibraryHash", ""));
+        scheduleWallpaper(wallpaper_hash, wallpaper_size, jsonString(response, "wallpaperLibraryHash", ""),
+                          jsonString(response, "memoryHash", ""), jsonInt(response, "memorySize", 0));
     }
   }
   return true;

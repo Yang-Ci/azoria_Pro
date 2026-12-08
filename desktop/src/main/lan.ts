@@ -1,3 +1,4 @@
+import type { TouchMemories } from "./touch-memories"
 import { randomBytes } from "node:crypto"
 import { createSocket, type RemoteInfo, type Socket } from "node:dgram"
 import { createServer, request as httpRequest, type IncomingMessage, type Server, type ServerResponse } from "node:http"
@@ -138,6 +139,7 @@ export class LanController {
     private readonly displayPower?: DisplayPowerManager,
     private readonly powerData?: PowerDataService,
     private readonly sharedDisplays?: SharedDisplayManager,
+    private readonly memories?: TouchMemories,
   ) {
     activeControllers.add(this)
   }
@@ -601,6 +603,13 @@ export class LanController {
         }
         return this.json(response, 200, { hash: artwork.hash, accent, pixels: pixels.toString("base64") })
       }
+      if (request.method === "GET" && request.url === "/v1/touch/memories") {
+        if (!this.memories?.authorized(request.headers.authorization)) return this.json(response, 401, { error: "pairing required" })
+        const bytes = this.memories.bytes()
+        response.writeHead(200, { "Content-Type": "application/octet-stream", "Content-Length": bytes.length, "Cache-Control": "no-store" })
+        response.end(bytes)
+        return
+      }
       if (request.method === "GET" && request.url === "/v1/status") {
         // Touch needs a fast heartbeat and clock sync. DDC/CI reads are slow
         // and already run in the monitor's background queue; return its latest
@@ -615,6 +624,7 @@ export class LanController {
           wallpaperHash: wallpaper?.sha256 || "",
           wallpaperSize: wallpaper?.size || 0,
           wallpaperKind: wallpaper?.kind || "",
+          ...(this.memories?.authorized(request.headers.authorization) ? this.memories.info() : {}),
           wallpaperLibraryHash: this.wallpaper?.touchManifestHash(),
           ...this.music?.touchStatus(),
           wallpaperIdleMinutes: this.wallpaper?.settings().idleMinutes ?? 5,

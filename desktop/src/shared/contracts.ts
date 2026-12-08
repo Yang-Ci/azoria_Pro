@@ -159,6 +159,7 @@ export interface IslandSnapshot {
   startAtLogin?: boolean
 }
 export interface IslandApi {
+  saveMemory(title: string, detail: string): Promise<void>
   snapshot(): Promise<IslandSnapshot>
   expand(expanded: boolean): Promise<void>
   music(action: "play" | "pause" | "previous" | "next"): Promise<void>

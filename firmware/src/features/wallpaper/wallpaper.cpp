@@ -4,6 +4,9 @@
 #include "features/wallpaper/frame_pixels.h"
 #include "features/wallpaper/offline_playlist.h"
 #include <JPEGDEC.h>
+#include "features/wallpaper/album_view.h"
+#include "platform/touch_samples.h"
+#include "features/touch_extras/store.h"
 
 #include <HTTPClient.h>
 #include <LittleFS.h>
@@ -91,6 +94,11 @@ constexpr char kAssetTemp[] = "/yangci-wallpapers/asset.tmp";
 constexpr size_t kMaxManifestBytes = 8192;
 OfflinePlaylist library;
 String library_revision;
+String pinned_hash, desktop_selection;
+constexpr char kPinPath[] = "/yangci-wallpapers/pinned.sha";
+bool contact_down = false, contact_moved = false, long_handled = false;
+lv_point_t press_point{};
+lv_event_cb_t exit_album = nullptr;
 // A pre-library installation already owns an intact package on the card.
 // Include it in the cache in place, without a second network or disk copy.
 String legacy_tf_hash;
@@ -353,6 +361,7 @@ struct JpegDecodeState {
 };
 
 int jpegWrite(JPEGDRAW *block) {
+  if (direct_presentation && is_active) TouchSamples::sampleDuringDecode();
   auto *state = static_cast<JpegDecodeState *>(block->pUser);
   if (!state || block->x < 0 || block->y < 0 || block->iWidthUsed < 1 ||
       block->iWidthUsed > block->iWidth ||
@@ -521,7 +530,7 @@ bool prepareDownloadStorage(size_t size) {
 }
 
 bool download(const String &host, uint16_t port, const String &expected_hash,
-              size_t expected_size, bool cache_asset = false) {
+              size_t expected_size, bool cache_asset = false, const String &memory_token = String()) {
   // Keep the transfer buffer out of the internal RAM used by networking.
   std::unique_ptr<uint8_t, decltype(&heap_caps_free)> buffer(
       static_cast<uint8_t *>(heap_caps_malloc(
@@ -536,8 +545,10 @@ bool download(const String &host, uint16_t port, const String &expected_hash,
   http.setReuse(false);
   http.setConnectTimeout(2500);
   http.setTimeout(15000);
-  if (!http.begin(client, "http://" + host + ":" + String(port) +
-                              "/v1/wallpaper" + (cache_asset ? "/" + expected_hash : String()))) return false;
+  const String route = !memory_token.isEmpty() ? String("/v1/touch/memories") :
+      "/v1/wallpaper" + (cache_asset ? "/" + expected_hash : String());
+  if (!http.begin(client, "http://" + host + ":" + String(port) + route)) return false;
+  if (!memory_token.isEmpty()) http.addHeader("Authorization", "Bearer " + memory_token);
   const int code = http.GET();
   if (code != 200 || (http.getSize() >= 0 &&
                       static_cast<size_t>(http.getSize()) != expected_size)) {
@@ -566,7 +577,7 @@ bool download(const String &host, uint16_t port, const String &expected_hash,
                              min(available, expected_size - received));
     const int count = stream->readBytes(buffer.get(), wanted);
     if (count > 0 && received == 0 && (cache_asset || prepareDownloadStorage(expected_size))) {
-      file = storage->open(cache_asset ? kAssetTemp : kTemporaryPath, "w");
+      file = storage->open(!memory_token.isEmpty() ? TouchExtras::kMemoryTemp : (cache_asset ? kAssetTemp : kTemporaryPath), "w");
       if (file && using_sd) file.setBufferSize(512);
     }
     if (count <= 0 || !file || file.write(buffer.get(), count) != static_cast<size_t>(count)) {
@@ -880,11 +891,106 @@ void selectLocked(const String &hash) {
   last_library_switch = millis();
 }
 
+void followDesktopLocked(const String &hash) {
+  if (hash != desktop_selection && pinned_hash.isEmpty()) selectLocked(hash);
+  desktop_selection = hash;
+}
+
+// The active desktop selection can be outside its rotation list.
+int selectedAlbumIndex() {
+  for (size_t i = 0; i < library.items.size(); ++i)
+    if (library.items[i].hash == library.selected.hash) return i;
+  return library.items.size();
+}
+
+int albumCount() {
+  return library.items.size() + (!library.selected.hash.isEmpty() &&
+         selectedAlbumIndex() == int(library.items.size()) ? 1 : 0);
+}
+
+const String &albumHash(int index) {
+  return index < int(library.items.size()) ? library.items[index].hash : library.selected.hash;
+}
+
+int playingIndex(int count) {
+  for (int i = 0; i < count; ++i) if (albumHash(i) == installed_hash) return i;
+  return 0;
+}
+
+bool pinLocked(const String &hash) {
+  if (hash.isEmpty()) {
+    if (storage->exists(kPinPath) && !storage->remove(kPinPath)) return false;
+  } else if (!writeHash(kPinPath, hash)) return false;
+  pinned_hash = hash;
+  last_library_switch = millis();
+  return true;
+}
+
+bool manualSelectLocked(const String &hash) {
+  if (hash.isEmpty() || !library.contains(hash)) return false;
+  if (!pinned_hash.isEmpty() && pinned_hash != hash && !pinLocked(hash)) return false;
+  selectLocked(hash);
+  last_library_switch = millis();
+  return true;
+}
+
+void swipeAlbum(int step) {
+  xSemaphoreTake(storage_mutex, portMAX_DELAY);
+  const int count = albumCount();
+  if (!sync_in_progress.load() && count > 1) {
+    const int next = (playingIndex(count) + count + step) % count;
+    if (manualSelectLocked(albumHash(next)))
+      Serial.printf("WALLPAPER_ALBUM,swipe=%d,hash=%s\n", step, installed_hash.c_str());
+  }
+  xSemaphoreGive(storage_mutex);
+}
+
+void albumGesture(lv_event_t *event) {
+  if (lv_event_get_target(event) != view || AlbumView::visible()) return;
+  lv_indev_t *input = lv_indev_get_act();
+  if (!input) return;
+  const auto code = lv_event_get_code(event);
+  lv_point_t point;
+  lv_indev_get_point(input, &point);
+  if (code == LV_EVENT_PRESSED) {
+    contact_down = true;
+    press_point = point;
+    contact_moved = long_handled = false;
+    return;
+  }
+  if (!contact_down) return;
+  const int dx = point.x - press_point.x, dy = point.y - press_point.y;
+  if (abs(dx) > 14 || abs(dy) > 14) contact_moved = true;
+  if (code == LV_EVENT_LONG_PRESSED && !contact_moved && hasOfflineLibrary()) {
+    long_handled = true;
+    if (AlbumView::show(view, -1)) {
+      contact_down = false;
+      lv_indev_wait_release(input);
+    }
+  } else if (code == LV_EVENT_PRESS_LOST) {
+    contact_down = false;
+  } else if (code == LV_EVENT_RELEASED) {
+    contact_down = false;
+    if (!long_handled && abs(dx) >= 48 && abs(dx) > abs(dy) * 3 / 2)
+      swipeAlbum(dx < 0 ? 1 : -1);
+    else if (!long_handled && !contact_moved && exit_album) {
+      Serial.println("WALLPAPER_ALBUM,tap=home");
+      exit_album(event);
+    }
+  }
+}
+
 void activateLibraryLocked(OfflinePlaylist &&plan, const String &revision) {
   const bool was_legacy = library_revision.isEmpty();
   library = std::move(plan);
   library_revision = revision;
-  selectLocked(library.selected.hash);
+  if (!pinned_hash.isEmpty() && (library.selected.hash.isEmpty() || !library.contains(pinned_hash))) {
+    pinned_hash = "";
+    storage->remove(kPinPath);
+  }
+  if (!pinned_hash.isEmpty()) selectLocked(pinned_hash);
+  else if (was_legacy || installed_hash.isEmpty() || !library.contains(installed_hash)) selectLocked(library.selected.hash);
+  followDesktopLocked(library.selected.hash);
   if (was_legacy) asset_revision.fetch_add(1);  // Same hash, new storage path.
   last_library_switch = millis();
 }
@@ -984,7 +1090,10 @@ bool begin() {
   }
   if (using_sd) {
     legacy_tf_hash = installed_hash;
+    pinned_hash = readManifest(kPinPath);
+    if (!validHash(pinned_hash)) pinned_hash = "";
     restoreLibrary();
+    TouchExtras::mount(*storage);
   }
   updateReplacementLimit();
   if (using_sd) clearSdStatusLed();
@@ -1009,7 +1118,10 @@ void createView(lv_obj_t *parent, lv_event_cb_t exit_callback) {
   lv_obj_set_style_radius(view, 0, 0);
   lv_obj_set_style_bg_color(view, lv_color_hex(0x000000), 0);
   lv_obj_clear_flag(view, LV_OBJ_FLAG_SCROLLABLE);
-  lv_obj_add_event_cb(view, exit_callback, LV_EVENT_CLICKED, nullptr);
+  exit_album = exit_callback;
+  lv_obj_clear_flag(view, LV_OBJ_FLAG_GESTURE_BUBBLE);
+  lv_obj_add_flag(view, LV_OBJ_FLAG_PRESS_LOCK);
+  lv_obj_add_event_cb(view, albumGesture, LV_EVENT_ALL, nullptr);
   image = lv_img_create(view);
   lv_obj_set_pos(image, 0, 0);
   lv_obj_clear_flag(image, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
@@ -1056,6 +1168,8 @@ OpenResult show(OpenMode mode) {
 void hide() {
   if (!view || !is_active) return;
   is_active = false;
+  contact_down = false;
+  AlbumView::hide();
   shown_asset_revision = UINT32_MAX;
   setDirectPresentation(false);
   if (storage_mutex) {
@@ -1092,12 +1206,17 @@ size_t packageLimit() {
 
 void refresh() {
   if (!is_active || !view || sync_in_progress.load()) return;
+  if (AlbumView::visible()) {
+    if (shown_asset_revision != asset_revision.load()) resumeAlbumPlayback();
+    return;
+  }
+  if (contact_down) return;
   static uint32_t last_check = 0;
   const uint32_t now = millis();
   if (using_sd && now - last_check >= 1000) {
     last_check = now;
     if (now - last_library_contact.load() > 20000 && xSemaphoreTake(storage_mutex, 0) == pdTRUE) {
-      if (!sync_in_progress.load() && library.minutes &&
+      if (!sync_in_progress.load() && pinned_hash.isEmpty() && library.minutes &&
           now - last_library_switch >= library.minutes * 60000UL) {
         selectLocked(library.next(installed_hash));
       }
@@ -1219,6 +1338,75 @@ void refresh() {
   }
 }
 
+bool readAlbumPage(int page_number, AlbumPage &page) {
+  if (!using_sd || !pixels || !storage_mutex) return false;
+  xSemaphoreTake(storage_mutex, portMAX_DELAY);
+  page.count = albumCount();
+  if (sync_in_progress.load() || !page.count || library_revision.isEmpty()) {
+    xSemaphoreGive(storage_mutex);
+    return false;
+  }
+  closePlaybackFileLocked();
+  setDirectPresentation(false);
+  lv_obj_add_flag(image, LV_OBJ_FLAG_HIDDEN);
+  page.first = page_number < 0 ? (playingIndex(page.count) / 2) * 2 :
+               constrain(page_number, 0, (page.count - 1) / 2) * 2;
+  page.pinned = !pinned_hash.isEmpty();
+  // The full-screen pixel buffer is idle while the picker owns the display.
+  // Two quarter-resolution first frames fit without another PSRAM allocation.
+  for (int i = 0; i < 2 && page.first + i < page.count; ++i) {
+    AlbumTile &tile = page.tiles[i];
+    tile.hash = albumHash(page.first + i);
+    tile.selected = tile.hash == installed_hash;
+    File file = storage->open(cachePath(tile.hash), "r");
+    if (file) file.setBufferSize(512);
+    uint16_t frames, delay, width;
+    if (!readHeader(file, frames, delay, width) || !readCompressedFrame(file)) continue;
+    if (!jpeg_decoder->openRAM(compressed, compressed_size, jpegWrite)) continue;
+    const uint16_t side = width / 4;
+    auto *buffer = reinterpret_cast<uint16_t *>(pixels) + i * 120 * 120;
+    JpegDecodeState state{buffer, side, false, 0};
+    jpeg_decoder->setPixelType(RGB565_LITTLE_ENDIAN);
+    jpeg_decoder->setUserPointer(&state);
+    const bool decoded = jpeg_decoder->getWidth() == width && jpeg_decoder->getHeight() == width &&
+                         jpeg_decoder->decode(0, 0, JPEG_SCALE_QUARTER);
+    jpeg_decoder->close();
+    if (!decoded) continue;
+    tile.preview.header.cf = LV_IMG_CF_TRUE_COLOR;
+    tile.preview.header.w = tile.preview.header.h = side;
+    tile.preview.data = reinterpret_cast<uint8_t *>(buffer);
+    tile.preview.data_size = side * side * 2;
+  }
+  shown_asset_revision = asset_revision.load();
+  clearSdStatusLed();
+  xSemaphoreGive(storage_mutex);
+  return true;
+}
+
+void resumeAlbumPlayback() {
+  AlbumView::hide();
+  shown_asset_revision = UINT32_MAX;
+}
+
+void chooseAlbumTile(const String &hash) {
+  xSemaphoreTake(storage_mutex, portMAX_DELAY);
+  const bool chosen = !sync_in_progress.load() && manualSelectLocked(hash);
+  xSemaphoreGive(storage_mutex);
+  if (chosen) {
+    Serial.printf("WALLPAPER_ALBUM,chosen=%s\n", hash.c_str());
+    resumeAlbumPlayback();
+  }
+}
+
+void toggleAlbumPin() {
+  xSemaphoreTake(storage_mutex, portMAX_DELAY);
+  const bool ok = !sync_in_progress.load() && !installed_hash.isEmpty() &&
+      pinLocked(pinned_hash.isEmpty() ? installed_hash : String());
+  if (ok) Serial.printf("WALLPAPER_ALBUM,pinned=%d,hash=%s\n", !pinned_hash.isEmpty(), installed_hash.c_str());
+  xSemaphoreGive(storage_mutex);
+  if (ok) resumeAlbumPlayback();
+}
+
 bool hasOfflineLibrary() {
   if (!filesystem_ready || !using_sd) return false;
   xSemaphoreTake(storage_mutex, portMAX_DELAY);
@@ -1232,7 +1420,7 @@ bool useCachedSelection(const String &hash) {
   xSemaphoreTake(storage_mutex, portMAX_DELAY);
   const bool known = !library_revision.isEmpty() && library.contains(hash);
   if (known) {
-    selectLocked(hash);
+    followDesktopLocked(hash);
     last_library_contact.store(millis());
   }
   xSemaphoreGive(storage_mutex);
@@ -1244,7 +1432,7 @@ bool libraryCurrent(const String &revision) {
   last_library_contact.store(millis());
   xSemaphoreTake(storage_mutex, portMAX_DELAY);
   const bool current = library_revision == revision;
-  if (current) selectLocked(library.selected.hash);
+  if (current) followDesktopLocked(library.selected.hash);
   xSemaphoreGive(storage_mutex);
   return current;
 }
@@ -1257,6 +1445,21 @@ static String fetchManifest(const String &host, uint16_t port) {
   if (!http.begin(client, "http://" + host + ":" + String(port) + "/v1/wallpaper/library") ||
       http.GET() != 200 || http.getSize() <= 0 || http.getSize() > kMaxManifestBytes) return "";
   return http.getString();
+}
+
+bool syncMemories(const String &host, uint16_t port, const String &token, const String &hash, size_t size) {
+  if (!TouchExtras::available() || token.isEmpty() || !validHash(hash) ||
+      size < 6 || size > 1500000 || sync_in_progress.exchange(true)) return false;
+  xSemaphoreTake(storage_mutex, portMAX_DELAY);
+  closePlaybackFileLocked();
+  xSemaphoreGive(storage_mutex);
+  const bool ok = download(host,port,hash,size,true,token) && TouchExtras::installMemories(hash);
+  storage->remove(TouchExtras::kMemoryTemp);
+  asset_revision.fetch_add(1);
+  clearSdStatusLed();
+  sync_in_progress.store(false);
+  Serial.printf("TOUCH_MEMORY,synced=%d,count=%d\n",ok,TouchExtras::memoryCount());
+  return ok;
 }
 
 bool syncLibrary(const String &host, uint16_t port, const String &revision) {
@@ -1312,6 +1515,8 @@ bool sync(const String &host, uint16_t port, const String &sha256,
       closePlaybackFileLocked();
       library = OfflinePlaylist{};
       library_revision = "";
+      desktop_selection = pinned_hash = "";
+      storage->remove(kPinPath);
       File hash_file = storage->open(kHashPath, "r");
       installed_hash = hash_file ? hash_file.readString() : String();
       if (!storage->exists(kPackagePath)) installed_hash = "";

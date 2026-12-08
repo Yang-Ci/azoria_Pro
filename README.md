@@ -118,7 +118,8 @@ track information, lyrics, and playback state.
 | Music | Tap the **Music** wordmark to see artwork, track information, lyrics, progress, and playback controls. |
 | Immersive lyrics | Tap the current lyric to enter a large-text lyric view; tap the page to return to Music. |
 | Volume gesture | Swipe down from the top of either music view to adjust volume, synchronized with Home and Desktop. Swipe up or tap × to close and stay on the current page. Home's backlight panel also closes with a swipe up. |
-| Wallpaper | Tap the computer icon below Music or wait for the configured idle interval. Tap once to return. |
+| Wallpaper | Open Wallpaper from Home or wait for the configured idle interval. Tap once to return. With a cached TF playlist, swipe left or right to switch items. Hold to browse thumbnails or pin the current wallpaper. Pinning keeps video playing. |
+| TF card | Hold **Wallpaper** on Home to browse manually saved island memories or open the pixel cat. The cat naps after 20 seconds, wakes when touched, and wears headphones during desktop music playback. |
 
 BLE works independently for everyday controls, track information, and lyrics.
 **Artwork and wallpaper synchronization require Touch and Desktop on the same

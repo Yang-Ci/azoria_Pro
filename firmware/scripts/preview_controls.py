@@ -109,6 +109,12 @@ void requestUsageSync() {}
 void setComputerViewActive(bool) {}
 void setPowerViewActive(bool active) { power_view_active=active; }
 }
+namespace TouchExtras {
+bool opened = false;
+void show(lv_obj_t *) { opened = true; }
+bool visible() { return opened; }
+void refresh(bool) {}
+}
 namespace Wallpaper {
 void createView(lv_obj_t *, lv_event_cb_t) {}
 OpenResult result = OpenResult::Empty;
@@ -222,6 +228,7 @@ int main() {
   lv_indev_drv_register(&pointer_driver);
   lv_obj_set_style_bg_color(lv_scr_act(), lv_color_hex(0x000000), 0);
   lv_obj_set_style_pad_all(lv_scr_act(), 0, 0);
+  fixture.touch_sleep_enabled = false;  // Keep the interactive preview awake regardless of host time.
   fixture.ready = fixture.online = fixture.music_available = fixture.music_playing = true;
   strcpy(fixture.message, "DDC connected");
   fixture.brightness = 72; fixture.volume = 64;
@@ -263,6 +270,10 @@ int main() {
     UsageView::hide(); ComputerView::hide(); advance(200);
   }
   for (const char *title : {"Codex / API", "PC Status", "电源", "壁纸"}) assertLabel(title);
+  pointerAt(424,116,true); advance(1000); pointerAt(424,116,false);
+  assert(TouchExtras::visible() && !Wallpaper::active());
+  assert(lv_obj_has_flag(wallpaper_hint, LV_OBJ_FLAG_HIDDEN));
+  TouchExtras::opened = false;
   pointerAt(424,116,true); pointerAt(424,116,false);
   assert(!Wallpaper::active()); assertLabel("可在 YangCi 添加壁纸");
   advance(2600); refresh(); assert(lv_obj_has_flag(wallpaper_hint, LV_OBJ_FLAG_HIDDEN));
@@ -277,14 +288,14 @@ int main() {
   pointerAt(424,116,true); pointerAt(424,116,false);
   Wallpaper::result = Wallpaper::OpenResult::Opened;
   advance(1100); refresh(); assert(Wallpaper::active());
-  noteInteraction(); refresh(); assert(!Wallpaper::active());
+  noteInteraction(); refresh(); assert(Wallpaper::active()); wallpaperClicked(nullptr); assert(!Wallpaper::active());
   Wallpaper::result = Wallpaper::OpenResult::Waiting;
   pointerAt(424,116,true); pointerAt(424,116,false);
   noteInteraction();  // Another physical contact cancels the deferred open.
   Wallpaper::result = Wallpaper::OpenResult::Opened;
   advance(1100); refresh(); assert(!Wallpaper::active());
   pointerAt(424,116,true); pointerAt(424,116,false); assert(Wallpaper::active());
-  noteInteraction(); refresh(); assert(!Wallpaper::active()); assertHome();
+  noteInteraction(); refresh(); assert(Wallpaper::active()); wallpaperClicked(nullptr); assert(!Wallpaper::active()); assertHome();
   Wallpaper::result = Wallpaper::OpenResult::Empty;
   advance(350);
   assert(lv_obj_get_style_bg_opa(lv_obj_get_parent(findLabel(lv_scr_act(), "壁纸")), 0) == LV_OPA_TRANSP);
@@ -400,6 +411,7 @@ int main() {
   // beyond the visible button. Keep the contact captured until release.
   pointerAt(438,39,true);pointerAt(479,39,true);pointerAt(479,39,false);assert(!PowerView::active());
   assert(!power_view_active);
+  fixture.touch_sleep_enabled = false;  // End the overnight schedule fixture.
   commands.clear();advance(120);
   for (int value : {0, 100}) {
     fixture.brightness = fixture.volume = value; ++fixture.revision; refresh(); advance(120);

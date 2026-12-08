@@ -6,6 +6,8 @@
 
 #include "services/device_config.h"
 #include "platform/board.h"
+#include "platform/touch_samples.h"
+#include "features/touch_extras/view.h"
 #include "features/wallpaper/wallpaper.h"
 #include "features/display_control/usage_view.h"
 #include "features/display_control/computer_view.h"
@@ -249,6 +251,16 @@ void handleLine(String line) {
   }
   if (line == "AZORIA_SCREENSHOT CURRENT") {
     sendScreenshot(Board::currentFrameBuffer());
+    return;
+  }
+  if (line == "AZORIA_TOUCH_EXTRAS") { DisplayControl::openTouchExtras(); return; }
+  if (line.startsWith("AZORIA_ALBUM_CONTACT ")) {
+    int x, y, end_x, end_y, duration;
+    char extra;
+    const bool ok = (Wallpaper::active() || TouchExtras::visible()) &&
+        sscanf(line.c_str(), "AZORIA_ALBUM_CONTACT %d %d %d %d %d%c", &x, &y, &end_x, &end_y, &duration, &extra) == 5 &&
+        TouchSamples::replayAlbumContact(x, y, end_x, end_y, duration);
+    Serial.println(ok ? "AZORIA_ALBUM_CONTACT_OK" : "AZORIA_ALBUM_CONTACT_REJECTED");
     return;
   }
   if (line == "AZORIA_WALLPAPER_STATE") {

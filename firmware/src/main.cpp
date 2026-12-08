@@ -13,6 +13,7 @@
 #include "features/wallpaper/wallpaper.h"
 #include "platform/board.h"
 #include "platform/touch_contact_filter.h"
+#include "platform/touch_samples.h"
 #include "platform/display_pixels.h"
 #include "services/device_config.h"
 #include "services/ble_transport.h"
@@ -255,7 +256,9 @@ void touchRead(lv_indev_drv_t *, lv_indev_data_t *data) {
   static TouchContactFilter wake_filter;
   static bool wake_contact_consumed = false;
   Board::TouchPoint point{};
-  const int count = Board::readTouches(&point, 1);
+  bool more = false;
+  const int count = TouchSamples::read(point, more);
+  data->continue_reading = more;
   if (DisplayControl::screenSleeping()) {
     if (wake_filter.update(count, point)) {
       DisplayControl::wakeScreenTemporarily();

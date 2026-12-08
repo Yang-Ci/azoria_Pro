@@ -25,6 +25,7 @@ import { TouchUsageService } from "./touch-usage"
 import { BrightnessLinkManager } from "./brightness-link"
 import { ComputerStatsService } from "./computer"
 import { DesktopPreferencesManager } from "./desktop-preferences"
+import { TouchMemories } from "./touch-memories"
 import { IslandWindow } from "./island"
 
 const isDevelopment = !app.isPackaged
@@ -221,7 +222,23 @@ if (hasInstanceLock) void app.whenReady().then(async () => {
   const touchUsage = new TouchUsageService(codexQuota, usageProviders, apiUsage)
   touchUsage.start()
   app.once("before-quit", () => touchUsage.stop())
-  const lan = new LanController(config.desktopId, monitor, wallpaper, music, touchSleep, touchUsage, computer, brightnessLink, touchRotation, displayPower, powerData, sharedDisplays)
+  const memories = new TouchMemories(app.getPath("userData"), config.token)
+  await memories.initialize()
+  const saveMemory = async (title: string, detail: string) => {
+    if (typeof title !== "string" || typeof detail !== "string" || !title.trim()) throw new Error("收藏内容无效")
+    const current = wallpaper.info()
+    let cover = Buffer.alloc(0)
+    if (current) {
+      const bitmap = nativeImage.createFromDataURL(await wallpaper.preview(current.sha256)).resize({ width: 80, height: 80 }).toBitmap()
+      cover = Buffer.alloc(80 * 80 * 2)
+      for (let i = 0; i < 80 * 80; ++i) {
+        const offset = i * 4
+        cover.writeUInt16LE(((bitmap[offset + 2]! >> 3) << 11) | ((bitmap[offset + 1]! >> 2) << 5) | (bitmap[offset]! >> 3), i * 2)
+      }
+    }
+    await memories.save(title, detail, cover)
+  }
+  const lan = new LanController(config.desktopId, monitor, wallpaper, music, touchSleep, touchUsage, computer, brightnessLink, touchRotation, displayPower, powerData, sharedDisplays, memories)
   const devices = new TouchManager(config.token)
   const diagnostics = new DiagnosticsController(logger, monitor, lan)
 
@@ -263,7 +280,7 @@ if (hasInstanceLock) void app.whenReady().then(async () => {
     if (displayPower.snapshot().off && monitor.connectionSnapshot().transport !== "internal-panel") throw new Error("外接屏已熄灭，请先恢复外接屏")
     return brightnessLink.control({ control, value, final: true }, "desktop-ui")
   }
-  const island = new IslandWindow(app.getPath("userData"), isDevelopment, { snapshot: islandSnapshot, monitor: islandMonitor, music: request => music.control(request),
+  const island = new IslandWindow(app.getPath("userData"), isDevelopment, { snapshot: islandSnapshot, saveMemory, monitor: islandMonitor, music: request => music.control(request),
     notify: (title, body, sound) => {
       if (tray) tray.displayBalloon({ title, content: body, iconType: "info", noSound: !sound })
       else if (Notification.isSupported()) new Notification({ title, body, silent: !sound }).show()
@@ -310,6 +327,7 @@ if (hasInstanceLock) void app.whenReady().then(async () => {
     assertIsland(event)
     return islandSnapshot()
   })
+  ipcMain.handle("island:save-memory", async (event, title, detail) => { assertIsland(event); await saveMemory(title, detail) })
   ipcMain.handle("island:expand", (event, expanded) => { assertIsland(event); if (typeof expanded !== "boolean") throw new Error("无效状态"); island.setExpanded(expanded) })
   ipcMain.handle("island:music", async (event, action) => { assertIsland(event); if (!["play", "pause", "previous", "next"].includes(action)) throw new Error("无效操作"); await music.control({ action }) })
   ipcMain.handle("island:monitor", async (event, control, value) => { assertIsland(event); if (!["brightness", "volume"].includes(control) || !Number.isInteger(value) || value < 0 || value > 100) throw new Error("无效显示器控制"); await islandMonitor(control, value) })

@@ -89,8 +89,8 @@ test('managed island shares the parent tray for settings, notifications and star
   const directory = await mkdtemp(path.join(os.tmpdir(), 'yangci-island-tray-'))
   t.after(() => rm(directory, { recursive: true, force: true }))
   displays = [{ id: 1, label: '主屏', workArea: { x: 0, y: 0, width: 1920, height: 1080 } }]
-  const notifications = [], startup = [], music = [], monitor = []
-  const island = new IslandWindow(directory, true, { snapshot: async () => ({ usage: { usageCodexAvailable: true }, music: { track: { title: '测试歌曲' } } }), monitor: async (...args) => { monitor.push(args) }, music: async request => { music.push(request) }, notify: (...args) => notifications.push(args), setAutostart: async enabled => startup.push(enabled) })
+  const notifications = [], startup = [], music = [], monitor = [], memories = []
+  const island = new IslandWindow(directory, true, { saveMemory: async (title, detail) => { memories.push([title, detail]) }, snapshot: async () => ({ usage: { usageCodexAvailable: true }, music: { track: { title: '测试歌曲' } } }), monitor: async (...args) => { monitor.push(args) }, music: async request => { music.push(request) }, notify: (...args) => notifications.push(args), setAutostart: async enabled => startup.push(enabled) })
   island.supported = true; island.nativePath = () => process.execPath
   t.after(() => island.dispose())
   await island.initialize()
@@ -102,12 +102,16 @@ test('managed island shares the parent tray for settings, notifications and star
   child.stdout.write(JSON.stringify({ type: 'autostart', enabled: true }) + '\n')
   child.stdout.write(JSON.stringify({ type: 'music', request: { action: 'pause' } }) + '\n')
   child.stdout.write(JSON.stringify({ type: 'monitor', control: 'brightness', value: 63 }) + '\n')
+  child.stdout.write(JSON.stringify({ type: 'save-memory', title: '音乐', detail: '测试曲目' }) + '\n')
+  child.stdout.write(JSON.stringify({ type: 'save-memory', title: null, detail: '无效' }) + '\n')
   child.stdout.write(JSON.stringify({ type: 'music', request: { action: 'invalid' } }) + '\n')
   await new Promise(resolve => setImmediate(resolve))
   assert.match(sent, /"command":"open-settings"/)
   assert.match(sent, /"usageCodexAvailable":true/)
   assert.match(sent, /测试歌曲/)
   assert.deepEqual(notifications, [['提醒', '该休息了', false]])
+  assert.deepEqual(memories, [['音乐', '测试曲目']])
+  assert.match(sent, /已收藏到 Touch 回忆相册/)
   assert.deepEqual(startup, [true])
   assert.deepEqual(music, [{ action: 'pause' }])
   assert.deepEqual(monitor, [['brightness', 63]])
