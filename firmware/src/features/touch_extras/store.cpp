@@ -1,6 +1,7 @@
 #include "features/touch_extras/store.h"
 #include "platform/card_reader.h"
 #include <mbedtls/sha256.h>
+#include <esp_heap_caps.h>
 #include <freertos/semphr.h>
 
 namespace TouchExtras {
@@ -151,7 +152,7 @@ bool readMemory(int i, MemoryCard &card, uint16_t *cover) {
   xSemaphoreGive(mutex);
   return ok;
 }
-bool loadPet(uint8_t *frames) {
+static bool loadPet(uint8_t *frames) {
   if (!sd || !frames) return false;
   if (sd->exists(kPet)) {
     File f=sd->open(kPet);
@@ -169,5 +170,16 @@ bool loadPet(uint8_t *frames) {
   const bool ok=f && f.write(reinterpret_cast<const uint8_t *>("YCP1"),4)==4 && f.write(frames,6*kFrame)==6*kFrame;
   f.close();
   return ok && sd->rename(kPetTemp,kPet);
+}
+const uint16_t petPalette[8] = {0x0000, 0x3187, 0x41e8, 0xfdf0, 0xff17, 0xdc8b, 0x86d9, 0xc3f1};
+
+const uint8_t *petFrames() {
+  static uint8_t *frames;
+  if (!frames && sd) {
+    auto *data = static_cast<uint8_t *>(heap_caps_malloc(6 * kFrame, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    if (data && loadPet(data)) frames = data;
+    else heap_caps_free(data);
+  }
+  return frames;
 }
 }  // namespace TouchExtras

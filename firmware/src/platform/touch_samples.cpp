@@ -27,7 +27,7 @@ Sample sample() {
 }
 }
 
-void sampleDuringDecode() {
+void sampleDuringPlayback() {
   if (millis() - last_sample < 8 || count == 48) return;
   samples[(first + count) % 48] = sample();
   ++count;

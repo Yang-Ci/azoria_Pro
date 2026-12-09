@@ -10,7 +10,7 @@ Page page;
 lv_obj_t *panel, *art, *status;
 lv_img_dsc_t graphic{};
 uint16_t *bitmap;
-uint8_t *poses;
+const uint8_t *poses;
 int current_card, last_pose=-1;
 uint32_t awake_at, checked_at;
 String displayed_revision;
@@ -88,8 +88,8 @@ void draw(Page target) {
     lv_obj_set_style_text_align(text(count,156,421,168,&lv_font_montserrat_16,secondary),LV_TEXT_ALIGN_CENTER,0);
     Serial.printf("TOUCH_MEMORY,card=%d,total=%d,cover=%d\n",current_card,total,card.cover);
   } else {
-    if (!poses) poses=static_cast<uint8_t *>(heap_caps_malloc(6*kPetSide*kPetSide,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT));
-    if (!poses || !loadPet(poses)) {text("宠物文件读取失败",24,185,432,&azoria_font_zh_28,secondary);return;}
+    poses = petFrames();
+    if (!poses) {text("宠物文件读取失败",24,185,432,&azoria_font_zh_28,secondary);return;}
     last_pose=-1;
     memset(bitmap, 0, kPetSide * kPetSide * sizeof(*bitmap));
     drawImage(kPetSide,2048,240,225);
@@ -123,10 +123,7 @@ void refresh(bool playing) {
   const int mode=playing?2:(now-awake_at>=20000?1:0);
   const int pose=mode*2+(now/(mode==2?250:mode==1?900:520))%2;
   if (pose==last_pose) return;
-  constexpr uint32_t colors[]={AlbumControls::background,0x30313d,0x473c45,0xf8bd80,0xfbe3be,0xdc935f,0x86d8ce,0xc77d8e};
-  lv_color_t palette[8];
-  for (int i=0;i<8;++i) palette[i]=lv_color_hex(colors[i]);
-  for (int i=0;i<kPetSide*kPetSide;++i) bitmap[i]=palette[poses[pose*kPetSide*kPetSide+i]].full;
+  for (int i=0;i<kPetSide*kPetSide;++i) bitmap[i]=petPalette[poses[pose*kPetSide*kPetSide+i]];
   if (last_pose<0 || last_pose/2!=mode) {
     lv_label_set_text(status,mode==2?"听歌中":mode==1?"打盹中":"醒着呢");
     Serial.printf("TOUCH_PET,mode=%d,source=tf\n",mode);

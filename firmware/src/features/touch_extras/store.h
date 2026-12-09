@@ -17,5 +17,6 @@ int memoryCount();
 bool readMemory(int index, MemoryCard &card, uint16_t *cover);
 // Six indexed sprites, two poses each for idle, sleeping and music.
 constexpr int kPetSide = 24;
-bool loadPet(uint8_t *frames);
+extern const uint16_t petPalette[8];
+const uint8_t *petFrames();
 }

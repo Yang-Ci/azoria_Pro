@@ -5,6 +5,7 @@
 #include "features/wallpaper/offline_playlist.h"
 #include <JPEGDEC.h>
 #include "features/wallpaper/album_view.h"
+#include "features/wallpaper/pet_visit.h"
 #include "platform/touch_samples.h"
 #include "platform/card_reader.h"
 #include "features/touch_extras/store.h"
@@ -315,7 +316,8 @@ bool readCompressedFrame(File &file) {
       static_cast<size_t>(file.position()) + size > file.size() ||
       !ensureCompressedCapacity(size)) return false;
   if (using_sd) {
-    if (!readCardPixels(file, compressed, size)) return false;
+    const auto sample = direct_presentation && is_active ? TouchSamples::sampleDuringPlayback : nullptr;
+    if (!readCardPixels(file, compressed, size, sample)) return false;
   } else if (file.read(compressed, size) != size) return false;
   compressed_size = size;
   next_frame_offset = file.position();
@@ -364,7 +366,7 @@ struct JpegDecodeState {
 };
 
 int jpegWrite(JPEGDRAW *block) {
-  if (direct_presentation && is_active) TouchSamples::sampleDuringDecode();
+  if (direct_presentation && is_active) TouchSamples::sampleDuringPlayback();
   auto *state = static_cast<JpegDecodeState *>(block->pUser);
   if (!state || block->x < 0 || block->y < 0 || block->iWidthUsed < 1 ||
       block->iWidthUsed > block->iWidth ||
@@ -416,6 +418,8 @@ bool decodePreparedFrame(bool animation, uint16_t source_width,
     last_expand_us = micros() - expand_started;
     setDirectPresentation(true);
     const uint32_t present_started = micros();
+    PetVisit::advance(millis());
+    PetVisit::draw(target, state.rotation);
     const bool presented = Board::presentFrameBuffer(target);
     last_present_us = micros() - present_started;
     return presented;
@@ -441,6 +445,7 @@ void closePlaybackFileLocked() {
 }
 
 bool loadFirstFrame() {
+  PetVisit::start(nullptr);
   playback_needs_reload = false;
   frame_count = 0;
   frame_delay_ms = 0;
@@ -463,6 +468,7 @@ bool loadFirstFrame() {
                       decodePreparedFrame(frames > 1, source_width);
   if (!loaded) closePlaybackFileLocked();
   else Serial.printf("WALLPAPER_PLAYBACK,opened=%s,frames=%u,side=%u,storage=%s\n", installed_hash.c_str(), frames, source_width, storageKind());
+  if (loaded && using_sd) PetVisit::start(TouchExtras::petFrames());
   if (using_sd) clearSdStatusLed();
   xSemaphoreGive(storage_mutex);
   if (!loaded) {
@@ -978,6 +984,7 @@ void albumGesture(lv_event_t *event) {
     if (!long_handled && abs(dx) >= 48 && abs(dx) > abs(dy) * 3 / 2)
       swipeAlbum(dx < 0 ? 1 : -1);
     else if (!long_handled && !contact_moved && exit_album) {
+      if (PetVisit::dismissAt(press_point.x, press_point.y)) return;
       Serial.println("WALLPAPER_ALBUM,tap=home");
       exit_album(event);
     }
@@ -1242,6 +1249,23 @@ void refresh() {
     if (static_cast<int32_t>(millis() - next_frame_due) >= 0 &&
         loadFirstFrame()) updateEmptyState(true);
     return;
+  }
+  if (frame_count == 1) {
+    const bool moved = PetVisit::advance(now);
+    if (!PetVisit::visible()) {
+      setDirectPresentation(false);
+      return;
+    }
+    if (!moved && Board::rotation() == Board::currentFrameBufferRotation()) return;
+    // The retained still image stays pristine underneath the visiting cat.
+    auto *target = static_cast<uint16_t *>(Board::currentFrameBuffer() == Board::frameBuffer(0)
+                                              ? Board::frameBuffer(1) : Board::frameBuffer(0));
+    if (target) {
+      Board::copyDrawAreaToFrameBuffer(pixels, target, 0, 0, kWidth - 1, kHeight - 1);
+      PetVisit::draw(target, Board::rotation());
+      setDirectPresentation(true);
+      Board::presentFrameBuffer(target);
+    }
   }
   if (frame_count < 2 || frame_delay_ms == 0) return;
   const uint32_t clock_now = millis();
