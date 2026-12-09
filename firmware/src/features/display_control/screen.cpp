@@ -80,7 +80,10 @@ uint32_t wallpaper_hint_until = 0;
 bool wallpaper_open_pending = false;
 lv_obj_t *music_title = nullptr;
 lv_obj_t *music_artist = nullptr;
-lv_obj_t *music_status = nullptr;
+lv_obj_t *music_particles = nullptr;
+uint16_t particle_phase = 0;
+lv_obj_t *music_empty_view = nullptr;
+lv_obj_t *music_empty_connection = nullptr;
 lv_obj_t *music_play_label = nullptr;
 lv_obj_t *music_mode_label = nullptr;
 lv_obj_t *music_immersive_extra[4]{};
@@ -777,7 +780,7 @@ const char *musicModeButtonText(const char *mode) {
   if (!strcmp(mode, "list")) return LV_SYMBOL_LOOP "\n列表";
   if (!strcmp(mode, "track")) return LV_SYMBOL_LOOP "\n单曲";
   if (!strcmp(mode, "shuffle")) return LV_SYMBOL_SHUFFLE "\n随机";
-  return LV_SYMBOL_LOOP "\n模式";
+  return LV_SYMBOL_LOOP;
 }
 
 void formatMusicTime(uint32_t milliseconds, char *output,
@@ -851,7 +854,7 @@ void startLyricAnimation(lv_obj_t *object, lv_anim_exec_xcb_t callback) {
   lv_anim_init(&animation);
   lv_anim_set_var(&animation, object);
   lv_anim_set_values(&animation, 0, 255);
-  lv_anim_set_time(&animation, 480);
+  lv_anim_set_time(&animation, 180);
   lv_anim_set_path_cb(&animation, lv_anim_path_ease_out);
   lv_anim_set_exec_cb(&animation, callback);
   lv_anim_start(&animation);
@@ -1067,8 +1070,8 @@ void showImmersiveLyrics(lv_event_t *) {
 lv_obj_t *musicButton(lv_obj_t *parent, int x, const char *text,
                       const char *action, lv_obj_t **button_label = nullptr) {
   lv_obj_t *button = lv_btn_create(parent);
-  lv_obj_set_pos(button, x, 370);
-  lv_obj_set_size(button, 92, 92);
+  lv_obj_set_pos(button, x - 31, 380);
+  lv_obj_set_size(button, 62, 62);
   lv_obj_set_style_bg_opa(button, LV_OPA_TRANSP, 0);
   lv_obj_set_style_bg_color(button, color(0x0A1A2E), LV_STATE_PRESSED);
   lv_obj_set_style_bg_opa(button, LV_OPA_COVER, LV_STATE_PRESSED);
@@ -1077,10 +1080,12 @@ lv_obj_t *musicButton(lv_obj_t *parent, int x, const char *text,
   lv_obj_set_style_border_width(button, 0, 0);
   lv_obj_set_style_pad_all(button, 0, 0);
   disableScrolling(button);
-  lv_obj_add_event_cb(button, musicControlClicked, LV_EVENT_CLICKED,
-                      const_cast<char *>(action));
-  lv_obj_t *caption = label(button, text, 0, 0, &azoria_font_zh_16);
-  lv_obj_set_width(caption, 92);
+  if (action) lv_obj_add_event_cb(button, musicControlClicked, LV_EVENT_CLICKED,
+                                  const_cast<char *>(action));
+  else lv_obj_add_event_cb(button, [](lv_event_t *) { animateAdjustmentPanel(music_volume_panel, true); },
+                           LV_EVENT_CLICKED, nullptr);
+  lv_obj_t *caption = label(button, text, 0, 0, &lv_font_montserrat_22);
+  lv_obj_set_width(caption, 62);
   lv_obj_set_style_text_align(caption, LV_TEXT_ALIGN_CENTER, 0);
   lv_obj_set_style_text_line_space(caption, 8, 0);
   lv_obj_set_style_text_color(caption, color(0xF8FAFC), 0);
@@ -1153,6 +1158,95 @@ void musicSeekChanged(lv_event_t *event) {
   }
 }
 
+void drawMusicParticles(lv_event_t *event) {
+  lv_area_t bounds;
+  lv_obj_get_coords(lv_event_get_target(event), &bounds);
+  const int cx = (bounds.x1 + bounds.x2) / 2, cy = (bounds.y1 + bounds.y2) / 2;
+  lv_draw_rect_dsc_t dot;
+  lv_draw_rect_dsc_init(&dot);
+  dot.radius = LV_RADIUS_CIRCLE;
+  auto *ctx = lv_event_get_draw_ctx(event);
+  for (int i = 0; i < 112; ++i) {
+    const int angle = (i * 137 + particle_phase) % 360;
+    const int depth = lv_trigo_sin(angle);
+    int x, y;
+    int opacity = 158 + depth * 62 / 32768;
+    if (i < 56) {
+      const int radius = 67 + i * 37 % 94;
+      x = lv_trigo_cos(angle) * radius / 32768;
+      y = depth * (34 + i * 13 % 44) / 32768 - x / 5;
+    } else {
+      // Drift through the orbit on gently curved paths. Fade across the wrap.
+      const int travel = angle * 420 / 360;
+      x = i % 4 ? travel - 210 : 210 - travel;
+      y = i * 47 % 141 - 70 + lv_trigo_sin(angle * 2 + i * 9) * 21 / 32768;
+      opacity = opacity * min(28, min(travel, 420 - travel)) / 28;
+      opacity = opacity * LV_CLAMP(0, abs(x) + abs(y) - 24, 32) / 32;
+    }
+    const lv_coord_t px = cx + x, py = cy + y;
+    const int size = 2 + i % 3 + (depth > 18000);
+    lv_area_t core = {px, py, static_cast<lv_coord_t>(px + size - 1),
+                      static_cast<lv_coord_t>(py + size - 1)};
+    lv_area_t halo = core;
+    lv_area_increase(&halo, 4, 4);
+    if (!_lv_area_is_on(&halo, ctx->clip_area)) continue;
+    dot.bg_color = color(i % 5 ? 0x85CDD5 : 0xDBF4EF);
+    if (size >= 4) {
+      dot.bg_opa = opacity / 12;
+      lv_draw_rect(ctx, &dot, &halo);
+      lv_area_increase(&halo, -2, -2);
+      dot.bg_opa = opacity / 5;
+      lv_draw_rect(ctx, &dot, &halo);
+    }
+    dot.bg_opa = opacity;
+    lv_draw_rect(ctx, &dot, &core);
+  }
+}
+
+void createMusicEmptyView() {
+  music_empty_view = card(music_view, 0, 0, 480, 480);
+  lv_obj_set_style_bg_color(music_empty_view, color(0x050505), 0);
+  lv_obj_set_style_radius(music_empty_view, 0, 0);
+  createUiImage(music_empty_view, &music_wordmark, 26, 18, color(0xF6F1E9));
+
+  music_particles = lv_obj_create(music_empty_view);
+  lv_obj_remove_style_all(music_particles);
+  lv_obj_set_pos(music_particles, 20, 94);
+  lv_obj_set_size(music_particles, 440, 214);
+  lv_obj_clear_flag(music_particles, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+  lv_obj_add_event_cb(music_particles, drawMusicParticles, LV_EVENT_DRAW_MAIN, nullptr);
+  auto *note = staticLabel(music_particles, LV_SYMBOL_AUDIO, 0, 0, &lv_font_montserrat_36, 0xBBE8E8);
+  lv_obj_center(note);
+
+  lv_obj_t *heading = staticLabel(music_empty_view, "暂无音乐", 24, 324,
+                                   &azoria_font_zh_28, 0xF6F1E9);
+  lv_obj_set_width(heading, 432);
+  lv_obj_set_style_text_align(heading, LV_TEXT_ALIGN_CENTER, 0);
+  lv_obj_t *hint = staticLabel(music_empty_view, "在电脑上播放音乐后自动同步", 24, 369,
+                                &azoria_font_zh_16, 0x92929C);
+  lv_obj_set_width(hint, 432);
+  lv_obj_set_style_text_align(hint, LV_TEXT_ALIGN_CENTER, 0);
+  music_empty_connection = staticLabel(music_empty_view, "", 24, 438,
+                                        &azoria_font_zh_16, 0x85CDD5);
+  lv_obj_set_width(music_empty_connection, 432);
+  lv_obj_set_style_text_align(music_empty_connection, LV_TEXT_ALIGN_CENTER, 0);
+}
+
+void updateMusicEmptyView(const RemoteState &state) {
+  if (state.music_available) {
+    lv_obj_add_flag(music_empty_view, LV_OBJ_FLAG_HIDDEN);
+    return;
+  }
+  if (lv_obj_has_flag(music_empty_view, LV_OBJ_FLAG_HIDDEN)) {
+    lv_obj_clear_flag(music_empty_view, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(music_immersive_view, LV_OBJ_FLAG_HIDDEN);
+    lv_anim_del(music_lyric_current, lyricLineAnimation);
+    lv_anim_del(music_immersive_current, lyricLineAnimation);
+    lv_anim_del(music_immersive_indicator, lyricIndicatorAnimation);
+  }
+  setMusicLabel(music_empty_connection, state.online ? "电脑已连接" : "等待电脑连接");
+}
+
 void createMusicView(lv_obj_t *parent) {
   music_view = lv_obj_create(parent);
   lv_obj_set_pos(music_view, 0, 0);
@@ -1177,72 +1271,61 @@ void createMusicView(lv_obj_t *parent) {
                                     &lv_font_montserrat_18, 0xF6F1E9);
   lv_obj_center(back_label);
 
-  music_title = label(music_view, "暂无音乐", 98, 18,
-                      &azoria_font_zh_16);
-  lv_obj_set_width(music_title, 194);
+  createUiImage(music_view, &music_wordmark, 26, 18, color(0xF6F1E9));
+  music_title = label(music_view, "暂无音乐", 114, 87, &azoria_font_zh_28);
+  lv_obj_set_width(music_title, 338);
   lv_label_set_long_mode(music_title, LV_LABEL_LONG_SCROLL_CIRCULAR);
   lv_obj_set_style_text_color(music_title, color(0xFFFFFF), 0);
   lv_obj_set_style_text_opa(music_title, LV_OPA_COVER, 0);
-  music_artist = label(music_view, "", 98, 46, &azoria_font_zh_16);
-  lv_obj_set_width(music_artist, 194);
+  music_artist = label(music_view, "", 114, 126, &azoria_font_zh_16);
+  lv_obj_set_width(music_artist, 338);
   lv_label_set_long_mode(music_artist, LV_LABEL_LONG_SCROLL_CIRCULAR);
   lv_obj_set_style_text_color(music_artist, color(0xCBD5E1), 0);
   lv_obj_set_style_text_opa(music_artist, LV_OPA_COVER, 0);
-  music_status = label(music_view, "", 304, 28,
-                       &azoria_font_zh_16);
-  lv_obj_set_width(music_status, 96);
-  lv_obj_set_style_text_align(music_status, LV_TEXT_ALIGN_RIGHT, 0);
-  lv_obj_set_style_text_color(music_status, color(0x168BFF), 0);
-
-  lv_obj_t *divider = lv_obj_create(music_view);
-  lv_obj_set_pos(divider, 20, 82);
-  lv_obj_set_size(divider, 440, 1);
-  lv_obj_set_style_bg_color(divider, color(0x202024), 0);
-  lv_obj_set_style_bg_opa(divider, LV_OPA_COVER, 0);
-  lv_obj_set_style_border_width(divider, 0, 0);
-  lv_obj_clear_flag(divider, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
-
-  music_lyric_previous = musicLyricSlot(music_view, 28, 98, 424, 62, 0x71717A);
-  music_lyric_current = musicLyricSlot(music_view, 24, 162, 432, 96, 0xFFFFFF);
+  music_lyric_previous = musicLyricSlot(music_view, 28, 166, 424, 43, 0x71717A);
+  music_lyric_current = musicLyricSlot(music_view, 24, 206, 432, 64, 0xF6F1E9);
   lv_obj_t *current_panel = lv_obj_get_parent(music_lyric_current);
   lv_obj_add_flag(current_panel, LV_OBJ_FLAG_CLICKABLE);
   lv_obj_add_event_cb(current_panel, showImmersiveLyrics, LV_EVENT_CLICKED, nullptr);
-  music_lyric_next = musicLyricSlot(music_view, 28, 262, 424, 62, 0x71717A);
+  music_lyric_next = musicLyricSlot(music_view, 28, 270, 424, 43, 0x71717A);
 
-  music_elapsed_label = staticLabel(music_view, "0:00", 20, 324,
+  for (auto *line : {music_lyric_previous, music_lyric_next}) {
+    lv_obj_set_style_text_font(line, &azoria_font_zh_16, 0);
+    lv_obj_center(line);
+  }
+  music_elapsed_label = staticLabel(music_view, "0:00", 28, 347,
                                     &lv_font_montserrat_14, 0x94A3B8);
-  music_duration_label = staticLabel(music_view, "0:00", 422, 324,
+  music_duration_label = staticLabel(music_view, "0:00", 402, 347,
                                      &lv_font_montserrat_14, 0x94A3B8);
-  lv_obj_set_width(music_duration_label, 38);
+  lv_obj_set_width(music_duration_label, 50);
   lv_obj_set_style_text_align(music_duration_label, LV_TEXT_ALIGN_RIGHT, 0);
   music_progress_bar = lv_slider_create(music_view);
-  lv_obj_set_pos(music_progress_bar, 72, 331);
-  lv_obj_set_size(music_progress_bar, 336, 5);
+  lv_obj_set_pos(music_progress_bar, 28, 329);
+  lv_obj_set_size(music_progress_bar, 424, 3);
   lv_slider_set_range(music_progress_bar, 0, 1000);
   lv_slider_set_value(music_progress_bar, 0, LV_ANIM_OFF);
   lv_obj_set_style_bg_color(music_progress_bar, color(0x27272A), LV_PART_MAIN);
   lv_obj_set_style_bg_opa(music_progress_bar, LV_OPA_COVER, LV_PART_MAIN);
   lv_obj_set_style_radius(music_progress_bar, 3, LV_PART_MAIN);
-  lv_obj_set_style_bg_color(music_progress_bar, color(0x168BFF),
-                            LV_PART_INDICATOR);
   lv_obj_set_style_radius(music_progress_bar, 3, LV_PART_INDICATOR);
 
-  lv_obj_set_style_bg_color(music_progress_bar, color(0xFFFFFF), LV_PART_INDICATOR);
-  lv_obj_set_style_bg_color(music_progress_bar, color(0xFFFFFF), LV_PART_KNOB);
+  lv_obj_set_style_bg_color(music_progress_bar, color(0x85CDD5), LV_PART_INDICATOR);
+  lv_obj_set_style_bg_color(music_progress_bar, color(0x85CDD5), LV_PART_KNOB);
   lv_obj_set_style_pad_all(music_progress_bar, 6, LV_PART_KNOB);
   lv_obj_set_ext_click_area(music_progress_bar, 18);
   lv_obj_add_event_cb(music_progress_bar, musicSeekChanged, LV_EVENT_ALL, nullptr);
 
-  music_buttons[0] = musicButton(music_view, 38,
-                                 LV_SYMBOL_PREV "\n上一首", "previous");
-  music_buttons[1] = musicButton(music_view, 142,
-                                 LV_SYMBOL_PLAY "\n播放", "toggle-play",
-                                 &music_play_label);
-  music_buttons[2] = musicButton(music_view, 246,
-                                 LV_SYMBOL_NEXT "\n下一首", "next");
-  music_buttons[3] = musicButton(music_view, 350,
-                                 LV_SYMBOL_LOOP "\n模式", "cycle-mode",
-                                 &music_mode_label);
+  musicButton(music_view, 48, LV_SYMBOL_VOLUME_MAX, nullptr);
+  music_buttons[0] = musicButton(music_view, 145, LV_SYMBOL_PREV, "previous");
+  music_buttons[1] = musicButton(music_view, 240, LV_SYMBOL_PLAY, "toggle-play", &music_play_label);
+  lv_obj_set_style_radius(music_buttons[1], LV_RADIUS_CIRCLE, 0);
+  lv_obj_set_style_bg_color(music_buttons[1], color(0x85CDD5), 0);
+  lv_obj_set_style_bg_color(music_buttons[1], color(0x71ADB4), LV_STATE_PRESSED);
+  lv_obj_set_style_bg_opa(music_buttons[1], LV_OPA_COVER, 0);
+  lv_obj_set_style_text_color(music_play_label, color(0x101819), 0);
+  music_buttons[2] = musicButton(music_view, 335, LV_SYMBOL_NEXT, "next");
+  music_buttons[3] = musicButton(music_view, 432, LV_SYMBOL_LOOP, "cycle-mode", &music_mode_label);
+  lv_obj_set_style_text_font(music_mode_label, &azoria_font_zh_16, 0);
 
   music_immersive_view = lv_obj_create(music_view);
   lv_obj_set_pos(music_immersive_view, 0, 0);
@@ -1301,7 +1384,7 @@ void createMusicView(lv_obj_t *parent) {
     lv_obj_set_style_clip_corner(frame, true, 0);
     lv_obj_set_style_bg_color(frame, color(0x202024), 0);
     disableScrolling(frame);
-    *placeholder = label(frame, LV_SYMBOL_AUDIO, 0, 0, &lv_font_montserrat_28);
+    *placeholder = staticLabel(frame, LV_SYMBOL_AUDIO, 0, 0, &lv_font_montserrat_28, 0x85CDD5);
     lv_obj_center(*placeholder);
     lv_obj_t *cover = lv_img_create(frame);
     if (music_cover_descriptor.data) {
@@ -1310,7 +1393,7 @@ void createMusicView(lv_obj_t *parent) {
     lv_obj_add_flag(cover, LV_OBJ_FLAG_HIDDEN);
     return cover;
   };
-  music_cover = create_cover(music_view, 20, 12, &music_cover_placeholder);
+  music_cover = create_cover(music_view, 26, 84, &music_cover_placeholder);
   immersive_cover = create_cover(music_immersive_view, 24, 18, &immersive_cover_placeholder);
   lv_obj_move_foreground(music_immersive_view);
 
@@ -1324,6 +1407,8 @@ void createMusicView(lv_obj_t *parent) {
   disableScrolling(immersive_exit);
   lv_obj_add_event_cb(immersive_exit, hideImmersiveLyrics, LV_EVENT_CLICKED,
                       nullptr);
+  createMusicEmptyView();
+  lv_obj_move_foreground(back);
   installMusicVolumeGesture(music_view);
   // Stop music gestures here so they cannot open the home backlight panel.
   lv_obj_clear_flag(music_view, LV_OBJ_FLAG_GESTURE_BUBBLE);
@@ -1467,11 +1552,7 @@ void showScreen() {
   lv_obj_set_style_pad_all(music_open_button, 0, 0);
   disableScrolling(music_open_button);
   lv_obj_add_event_cb(music_open_button, showMusicView, LV_EVENT_CLICKED, nullptr);
-  lv_obj_t *music_wordmark = label(music_open_button, "Music", 0, 0,
-                                  &azoria_font_music_38);
-  lv_obj_set_style_text_color(music_wordmark, color(0xF8FAFC), 0);
-  lv_obj_clear_flag(music_wordmark, LV_OBJ_FLAG_CLICKABLE);
-  lv_obj_center(music_wordmark);
+  lv_obj_center(createUiImage(music_open_button, &music_wordmark, 0, 0, color(0xF6F1E9)));
   createHomeNavigation();
   wallpaper_hint = staticLabel(controls, "", 28, 73,
                                &azoria_font_zh_16, 0xBAC6C8);
@@ -1651,6 +1732,14 @@ void refresh() {
   // The opaque power overlay owns the screen. Catch up the home controls and
   // clock after returning, instead of redrawing hidden content while scrolling.
   if (PowerView::active()) return;
+  if (music_view_active && !state.music_available &&
+      lv_obj_has_flag(music_volume_panel, LV_OBJ_FLAG_HIDDEN)) {
+    const uint16_t phase = (millis() / 80 % 120) * 3;
+    if (phase != particle_phase) {
+      particle_phase = phase;
+      lv_obj_invalidate(music_particles);
+    }
+  }
   if (static_cast<int32_t>(millis() - next_clock_update) >= 0) {
     updateClock();
     next_clock_update = millis() + 1000;
@@ -1729,9 +1818,6 @@ void refresh() {
       else lv_obj_clear_flag(placeholder, LV_OBJ_FLAG_HIDDEN);
     }
     const lv_color_t accent = color(state.music_artwork_accent);
-    lv_obj_set_style_bg_color(music_progress_bar, accent, LV_PART_INDICATOR);
-    lv_obj_set_style_bg_color(music_progress_bar, accent, LV_PART_KNOB);
-    lv_obj_set_style_text_color(music_status, accent, 0);
     lv_obj_set_style_bg_color(music_immersive_indicator, accent, 0);
     lv_obj_set_style_bg_color(music_volume_slider, accent, LV_PART_INDICATOR);
     lv_obj_set_style_border_color(music_volume_slider, accent, LV_PART_KNOB);
@@ -1745,6 +1831,7 @@ void refresh() {
       lv_obj_set_style_shadow_opa(frame, show_artwork ? LV_OPA_30 : LV_OPA_TRANSP, 0);
     }
   }
+  updateMusicEmptyView(state);
   for (int i = 0; i < 4; ++i) {
     setMusicLabel(music_immersive_extra[i], state.music_available ? state.music_lyric_extra[i] : "");
   }
@@ -1754,10 +1841,6 @@ void refresh() {
   setMusicLabel(music_artist,
                 state.music_available ? state.music_artist
                                       : "打开播放器后自动同步");
-  setMusicLabel(music_status,
-                state.music_available
-                    ? (state.music_playing ? "正在播放" : "已暂停")
-                    : "");
   setMusicLabel(music_lyric_previous,
                 state.music_available ? state.music_lyric_previous : "");
   const bool regular_lyric_changed = setMusicLabel(music_lyric_current,
@@ -1774,7 +1857,7 @@ void refresh() {
                     : (state.music_available ? "暂无同步歌词" : "等待歌词"));
   setMusicLabel(music_immersive_next,
                 state.music_available ? state.music_lyric_next : "");
-  if ((regular_lyric_changed || immersive_lyric_changed) &&
+  if (state.music_available && (regular_lyric_changed || immersive_lyric_changed) &&
       !lv_obj_has_flag(music_view, LV_OBJ_FLAG_HIDDEN)) {
     const bool immersive =
         !lv_obj_has_flag(music_immersive_view, LV_OBJ_FLAG_HIDDEN);
@@ -1787,8 +1870,8 @@ void refresh() {
     }
   }
   setMusicLabel(music_play_label,
-                state.music_playing ? LV_SYMBOL_PAUSE "\n暂停"
-                                    : LV_SYMBOL_PLAY "\n播放");
+                state.music_playing ? LV_SYMBOL_PAUSE
+                                    : LV_SYMBOL_PLAY);
   setMusicLabel(music_mode_label, musicModeButtonText(state.music_mode));
   char elapsed_text[16];
   char duration_text[16];

@@ -460,6 +460,41 @@ int main() {
   animateAdjustmentPanel(music_volume_panel, true); advance(60); hideMusicView(nullptr); advance(300);
   assert(lv_obj_has_flag(music_volume_panel, LV_OBJ_FLAG_HIDDEN));
   assert(lv_obj_get_style_translate_y(music_volume_panel, 0) == 0);
+  // Empty media owns the page while pause retains track context and controls.
+  fixture.music_available = fixture.music_playing = false;
+  ++fixture.revision; refresh(); showMusicView(nullptr); advance(240);
+  assertLabel("暂无音乐"); assertLabel("在电脑上播放音乐后自动同步"); assertLabel("电脑已连接");
+  capture("touch-music-empty.ppm");
+  const auto empty_frames = rendered_frames;
+  for (int frame = 0; frame < 120; ++frame) {
+    refresh(); advance(80);
+    char name[48]; snprintf(name, sizeof(name), "music-particles-%03d.ppm", frame);
+    capture(name);
+  }
+  assert(rendered_frames > empty_frames);
+  pointerAt(240, 230, true); pointerAt(240, 230, false);
+  assert(lv_obj_has_flag(music_immersive_view, LV_OBJ_FLAG_HIDDEN));
+  fixture.online = false; ++fixture.revision; refresh(); advance(120);
+  assertLabel("等待电脑连接"); capture("touch-music-empty-offline.ppm");
+  fixture.online = fixture.music_available = true; ++fixture.revision; refresh(); advance(240);
+  assert(lv_obj_has_flag(music_empty_view, LV_OBJ_FLAG_HIDDEN));
+  assert(!strcmp(lv_label_get_text(music_play_label), LV_SYMBOL_PLAY)); assertLabel("星夜"); capture("touch-music-paused.ppm");
+  fixture.music_playing = true; ++fixture.revision; refresh(); advance(200);
+  assert(!strcmp(lv_label_get_text(music_play_label), LV_SYMBOL_PAUSE));
+  capture("touch-music-playing.ppm");
+  pointerAt(48, 411, true); pointerAt(48, 411, false); advance(240);
+  assert(!lv_obj_has_flag(music_volume_panel, LV_OBJ_FLAG_HIDDEN));
+  hideMusicVolume();
+  pointerAt(240, 236, true); pointerAt(240, 236, false);
+  assert(!lv_obj_has_flag(music_immersive_view, LV_OBJ_FLAG_HIDDEN));
+  fixture.music_available = false; ++fixture.revision; refresh(); advance(240);
+  assert(lv_obj_has_flag(music_immersive_view, LV_OBJ_FLAG_HIDDEN));
+  pointerAt(240, 38, true); pointerAt(240, 100, true); pointerAt(240, 155, true);
+  pointerAt(240, 155, false); advance(240);
+  assert(!lv_obj_has_flag(music_volume_panel, LV_OBJ_FLAG_HIDDEN));
+  hideMusicVolume();
+  pointerAt(472, 36, true); pointerAt(477, 40, true); pointerAt(477, 40, false);
+  assert(!music_view_active);
   // Brightness preview and final commit retain their existing timing behavior.
   commands.clear(); lv_event_send(brightness_slider, LV_EVENT_PRESSED, nullptr);
   lv_slider_set_value(brightness_slider, 81, LV_ANIM_OFF);
@@ -485,7 +520,7 @@ flags += ["-I", str(lvgl), "-I", str(build), "-I", str(root / "firmware/src")]
 base = list((lvgl / "src").rglob("*.c"))
 base += [root / "firmware/src/ui/assets" / name for name in [
     "azoria_font_zh_16.c", "azoria_font_zh_28.c", "azoria_font_latin_16.c", "azoria_font_latin_28.c", "azoria_font_din_condensed_48.c", "azoria_font_usage_80.c", "azoria_font_usage_110.c"]]
-extra = [root / "firmware/src/ui/assets" / name for name in ["azoria_font_din_condensed_16.c", "azoria_font_music_38.c", "icons.c"]]
+extra = [root / "firmware/src/ui/assets" / name for name in ["azoria_font_din_condensed_16.c", "music_wordmark.c", "icons.c"]]
 extra += [root / "firmware/src/ui/image.cpp", root / "firmware/src/features/display_control/usage_view.cpp", root / "firmware/src/features/display_control/computer_view.cpp", root / "firmware/src/features/display_control/power_view.cpp", build / "preview.cpp"]
 
 def compile_one(pair):
@@ -517,4 +552,7 @@ for index, name in enumerate(["touch-home", "touch-backlight", "touch-music-volu
 overview.save(build / "touch-controls-overview.png")
 frames = [Image.open(png).convert("RGB") for png in sorted(build.glob("motion-volume-*.png"))]
 frames[0].save(build / "motion-volume.gif", save_all=True, append_images=frames[1:], duration=[33] * (len(frames) - 1) + [1000], loop=0)
+particles = [Image.open(path).convert("RGB") for path in sorted(build.glob("music-particles-*.ppm"))]
+particles[0].save(build / "music-particles.gif", save_all=True, append_images=particles[1:],
+                  duration=80, loop=0)
 print(f"Actual 480x480 LVGL previews: {build}")

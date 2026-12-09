@@ -12,3 +12,4 @@ extern const lv_img_dsc_t icon_linux_40;
 extern const lv_img_dsc_t icon_link1_36;
 extern const lv_img_dsc_t icon_link2_36;
 extern const lv_img_dsc_t icon_azoria_logo_80;
+extern const lv_img_dsc_t music_wordmark;
