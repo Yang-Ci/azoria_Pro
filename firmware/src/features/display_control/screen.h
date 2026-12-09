@@ -6,6 +6,7 @@ namespace DisplayControl {
 
 void showScreen();
 void openHomeWallpaper();
+void openUsagePage(uint8_t page);
 void openTouchExtras();
 void refresh();
 bool takeFullRedrawRequest();

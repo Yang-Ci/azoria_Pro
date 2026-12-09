@@ -51,6 +51,16 @@ UsageState current;
 
 lv_color_t color(uint32_t hex) { return lv_color_hex(hex); }
 
+bool updateText(lv_obj_t *label, const char *text) {
+  if (strcmp(lv_label_get_text(label), text) == 0) return false;
+  lv_label_set_text(label, text);
+  return true;
+}
+
+void updateTextColor(lv_obj_t *label, lv_color_t ink) {
+  if (lv_obj_get_style_text_color(label, 0).full != ink.full) lv_obj_set_style_text_color(label, ink, 0);
+}
+
 void animate(void *target, lv_anim_exec_xcb_t callback, int32_t from, int32_t to,
              uint32_t duration, uint32_t delay = 0, lv_anim_ready_cb_t ready = nullptr) {
   lv_anim_del(target, callback);
@@ -78,17 +88,23 @@ void pressFeedback(lv_obj_t *button) {
   lv_obj_set_style_transition(button, &press_transition, LV_STATE_PRESSED);
 }
 
-void meterMotion(void *target, int32_t level) {
-  auto &meter = *static_cast<Meter *>(target);
-  meter.level = level;
-  // Blend only the moving boundary; settled ticks retain the original colors.
-  for (int index = 0; index < meter.count; ++index) {
+void paintSegments(Meter &meter, int32_t level, int first, int end) {
+  for (int index = first; index < end; ++index) {
     const int32_t fill = level - index * 255;
     const lv_opa_t opacity = fill <= 0 ? 0 : fill >= 255 ? 255 : fill;
     const lv_color_t ink = lv_color_mix(color(meter.ink), color(meter.track), opacity);
     if (meter.segments == ticks) lv_obj_set_style_line_color(meter.segments[index], ink, 0);
     else lv_obj_set_style_bg_color(meter.segments[index], ink, 0);
   }
+}
+
+void meterMotion(void *target, int32_t level) {
+  auto &meter = *static_cast<Meter *>(target);
+  if (level == meter.level) return;
+  const int first = LV_MIN(meter.level, level) / 255;
+  const int end = (LV_MAX(meter.level, level) + 254) / 255;
+  paintSegments(meter, level, first, end);
+  meter.level = level;
 }
 
 void finishMeter(Meter &meter) {
@@ -133,6 +149,26 @@ void tabMotion(void *target, int32_t progress) {
   lv_obj_set_style_text_color(tab_labels[index], lv_color_mix(color(pro_tab ? kProAccent : kAccent), color(kMuted), progress), 0);
 }
 
+void positionTick(int index, bool pro) {
+  const float angle = (150 + index * 240.0f / 60) * 3.14159265f / 180;
+  const bool major = index % 5 == 0;
+  const int inner = pro ? (major ? 151 : 157) : (major ? 134 : 140);
+  const int outer = pro ? 176 : 160;
+  const int center_y = pro ? 196 : 178;
+  const float dx = cosf(angle), dy = sinf(angle);
+  const lv_coord_t x1 = 240 + dx * inner, y1 = center_y + dy * inner;
+  const lv_coord_t x2 = 240 + dx * outer, y2 = center_y + dy * outer;
+  // LVGL invalidates the line object's bounds when its color changes.
+  // Keep both points local so each tick invalidates only its own footprint.
+  const lv_coord_t left = min(x1, x2), top = min(y1, y2);
+  auto &points = tick_points[index];
+  points[0] = {static_cast<lv_coord_t>(x1 - left), static_cast<lv_coord_t>(y1 - top)};
+  points[1] = {static_cast<lv_coord_t>(x2 - left), static_cast<lv_coord_t>(y2 - top)};
+  lv_obj_set_pos(ticks[index], left, top);
+  lv_line_set_points(ticks[index], points, 2);
+  lv_obj_set_style_line_width(ticks[index], pro ? (major ? 5 : 3) : (major ? 7 : 6), 0);
+}
+
 void applyCodexStyle(bool pro) {
   if (pro_style == pro) return;
   pro_style = pro;
@@ -144,16 +180,7 @@ void applyCodexStyle(bool pro) {
     if (pro) lv_obj_add_flag(object, LV_OBJ_FLAG_HIDDEN);
     else lv_obj_clear_flag(object, LV_OBJ_FLAG_HIDDEN);
   }
-  for (int index = 0; index < 61; ++index) {
-    const float angle = (150 + index * 240.0f / 60) * 3.14159265f / 180;
-    const int inner = pro ? (index % 5 == 0 ? 151 : 157) : (index % 5 == 0 ? 134 : 140);
-    const int outer = pro ? 176 : 160;
-    const int center_y = pro ? 196 : 178;
-    tick_points[index][0] = {static_cast<lv_coord_t>(240 + cosf(angle) * inner), static_cast<lv_coord_t>(center_y + sinf(angle) * inner)};
-    tick_points[index][1] = {static_cast<lv_coord_t>(240 + cosf(angle) * outer), static_cast<lv_coord_t>(center_y + sinf(angle) * outer)};
-    lv_line_set_points(ticks[index], tick_points[index], 2);
-    lv_obj_set_style_line_width(ticks[index], pro ? (index % 5 == 0 ? 5 : 3) : (index % 5 == 0 ? 7 : 6), 0);
-  }
+  for (int index = 0; index < 61; ++index) positionTick(index, pro);
   for (int index = 0; index < 40; ++index) {
     if (pro) lv_obj_add_flag(bars[index], LV_OBJ_FLAG_HIDDEN);
     else lv_obj_clear_flag(bars[index], LV_OBJ_FLAG_HIDDEN);
@@ -171,8 +198,7 @@ void applyCodexStyle(bool pro) {
   lv_obj_set_style_border_color(primary_plan, color(0x55472D), 0);
   lv_obj_set_style_border_width(primary_plan, pro ? 1 : 0, 0);
   lv_obj_set_style_radius(primary_plan, pro ? 4 : 0, 0);
-  meterMotion(&primary_meter, primary_meter.level);
-  meterMotion(&secondary_meter, secondary_meter.level);
+  paintSegments(primary_meter, primary_meter.level, 0, primary_meter.count);
   for (int index = 0; index < 2; ++index) tabMotion(tabs[index], tab_levels[index]);
 }
 
@@ -355,13 +381,8 @@ void createCodex() {
   lv_obj_add_flag(pro_gauge_rail, LV_OBJ_FLAG_HIDDEN);
   // A true 0-100% scale: the concept image's ornamental angle numbers are omitted.
   for (int index = 0; index < 61; ++index) {
-    const float angle = (150 + index * 240.0f / 60) * 3.14159265f / 180;
-    const int inner = index % 5 == 0 ? 134 : 140;
-    tick_points[index][0] = {static_cast<lv_coord_t>(240 + cosf(angle) * inner), static_cast<lv_coord_t>(178 + sinf(angle) * inner)};
-    tick_points[index][1] = {static_cast<lv_coord_t>(240 + cosf(angle) * 160), static_cast<lv_coord_t>(178 + sinf(angle) * 160)};
     ticks[index] = lv_line_create(codex_page);
-    lv_line_set_points(ticks[index], tick_points[index], 2);
-    lv_obj_set_style_line_width(ticks[index], index % 5 == 0 ? 7 : 6, 0);
+    positionTick(index, false);
     lv_obj_set_style_line_color(ticks[index], color(0x303030), 0);
     lv_obj_clear_flag(ticks[index], LV_OBJ_FLAG_CLICKABLE);
   }
@@ -400,7 +421,7 @@ void createApi() {
   rule(balance_button, 0, 8, 5, 140, kAccent);
   text(balance_button, "账户余额", 20, 8, &azoria_font_zh_16, kMuted);
   balance_unit = text(balance_button, "", 20, 30, &azoria_font_zh_16, kAccent);
-  balance_value = text(balance_button, "--", 20, 44, &azoria_font_usage_110);
+  balance_value = text(balance_button, "", 20, 44, &azoria_font_usage_110);
   balance_scale = text(balance_button, "", 330, 98, &azoria_font_zh_28, kSecondary);
   text(balance_button, "点击查看完整金额", 20, 140, &azoria_font_zh_16, kMuted);
   for (int index = 0; index < 29; ++index) rule(api_page, 24 + index * 15, 242, 1, index % 5 == 0 ? 12 : 6, index % 5 == 0 ? kAccent : 0x30322F);
@@ -429,6 +450,7 @@ void create(lv_obj_t *parent) {
   lv_obj_add_flag(view, LV_OBJ_FLAG_HIDDEN);
   lv_obj_add_event_cb(view, pageGesture, LV_EVENT_GESTURE, nullptr);
   lv_obj_t *back = lv_btn_create(view); flat(back, 16, 10, 48, 44);
+  lv_obj_set_ext_click_area(back, 16);
   pressFeedback(back);
   lv_obj_add_event_cb(back, backClicked, LV_EVENT_CLICKED, nullptr);
   lv_obj_t *back_label = text(back, LV_SYMBOL_LEFT, 0, 0, &lv_font_montserrat_22); lv_obj_center(back_label);
@@ -457,6 +479,7 @@ void create(lv_obj_t *parent) {
   lv_label_set_long_mode(full_value, LV_LABEL_LONG_WRAP);
   full_unit = text(dialog, "", 24, 172, &lv_font_montserrat_18, kMuted);
   lv_obj_t *close = lv_btn_create(dialog); flat(close, 24, 216, 392, 48, 0x0B2629);
+  lv_obj_set_ext_click_area(close, 12);
   pressFeedback(close);
   lv_obj_set_style_radius(close, 6, 0);
   lv_obj_add_event_cb(close, closeModal, LV_EVENT_CLICKED, nullptr);
@@ -472,11 +495,11 @@ void show(uint8_t selected_page) {
   choosePage(selected_page == 1 ? 1 : 0, false);
   if (opening) entrance_pending = true;
   lv_obj_clear_flag(view, LV_OBJ_FLAG_HIDDEN); lv_obj_move_foreground(view);
-  shown_revision = UINT32_MAX; requestUsageSync(); noteInteraction();
 }
 
 void hide() {
-  if (!view) return;
+  if (!active()) return;
+  lv_obj_add_flag(view, LV_OBJ_FLAG_HIDDEN);
   entrance_pending = false;
   settlePages();
   finishMeter(primary_meter);
@@ -485,7 +508,6 @@ void hide() {
     lv_anim_del(tabs[index], tabMotion);
     tabMotion(tabs[index], index == page ? 255 : 0);
   }
-  if (view) lv_obj_add_flag(view, LV_OBJ_FLAG_HIDDEN);
   resetModal();
 }
 
@@ -500,13 +522,14 @@ void refresh(const RemoteState &state) {
   const time_t now = time(nullptr);
   const bool primary_expired = current.primary_resets_at && now >= current.primary_resets_at;
   const bool secondary_expired = current.secondary_resets_at && now >= current.secondary_resets_at;
-  lv_obj_set_style_bg_color(dot, color(connected ? 0x6DE79C : kWarning), 0);
+  const lv_color_t dot_color = color(connected ? 0x6DE79C : kWarning);
+  if (lv_obj_get_style_bg_color(dot, 0).full != dot_color.full) lv_obj_set_style_bg_color(dot, dot_color, 0);
   char buffer[96];
   if (!page) {
     snprintf(buffer, sizeof(buffer), "%s", current.codex_plan);
     for (char *letter = buffer; *letter; ++letter) *letter = toupper(static_cast<unsigned char>(*letter));
     applyCodexStyle(strcmp(buffer, "PRO") == 0);
-    lv_label_set_text(primary_plan, current.codex_available || pro_style ? buffer : "");
+    updateText(primary_plan, current.codex_available || pro_style ? buffer : "");
     int16_t primary = current.codex_available ? current.primary_remaining : -1;
     uint32_t primary_minutes = current.primary_minutes;
     uint32_t primary_resets_at = current.primary_resets_at;
@@ -528,20 +551,20 @@ void refresh(const RemoteState &state) {
     const int16_t secondary = !pro_style && current.codex_available && current.secondary_minutes ? current.secondary_remaining : -1;
     const bool hero_expired = primary_resets_at && now >= primary_resets_at;
     const bool quota_available = current.codex_available && (!pro_style || primary >= 0);
-    percentText(primary, buffer, sizeof(buffer), true); lv_label_set_text(primary_value, buffer);
+    percentText(primary, buffer, sizeof(buffer), true); updateText(primary_value, buffer);
     // Three-digit percentages need the same compact font as decimal values.
     const lv_font_t *primary_font = primary >= 1000 || (primary >= 0 && primary % 10) ? &azoria_font_usage_80 : &azoria_font_usage_110;
-    lv_obj_set_style_text_font(primary_value, primary_font, 0);
+    if (lv_obj_get_style_text_font(primary_value, 0) != primary_font) lv_obj_set_style_text_font(primary_value, primary_font, 0);
     lv_obj_set_y(primary_value, (pro_style ? 128 : 80) + (azoria_font_usage_110.line_height - primary_font->line_height) / 2);
-    periodText(primary_minutes, buffer, sizeof(buffer)); lv_label_set_text(primary_period, current.codex_available || pro_style ? buffer : "等待额度数据");
+    periodText(primary_minutes, buffer, sizeof(buffer)); updateText(primary_period, current.codex_available || pro_style ? buffer : "等待额度数据");
     resetText(primary_resets_at, buffer, sizeof(buffer));
-    lv_label_set_text(primary_reset, quota_available ? buffer : pro_style ? "等待额度数据" : "在桌面端完成一次 Codex 对话");
+    updateText(primary_reset, quota_available ? buffer : pro_style ? "等待额度数据" : "在桌面端完成一次 Codex 对话");
     char secondary_title[48];
     periodText(current.secondary_minutes, buffer, sizeof(buffer));
     snprintf(secondary_title, sizeof(secondary_title), "%s /", buffer);
-    lv_label_set_text(secondary_period, current.codex_available && current.secondary_minutes ? secondary_title : "暂无第二周期");
-    percentText(secondary, buffer, sizeof(buffer), true); lv_label_set_text(secondary_value, buffer);
-    resetText(current.secondary_resets_at, buffer, sizeof(buffer)); lv_label_set_text(secondary_reset, current.codex_available && current.secondary_minutes ? buffer : "");
+    updateText(secondary_period, current.codex_available && current.secondary_minutes ? secondary_title : "暂无第二周期");
+    percentText(secondary, buffer, sizeof(buffer), true); updateText(secondary_value, buffer);
+    resetText(current.secondary_resets_at, buffer, sizeof(buffer)); updateText(secondary_reset, current.codex_available && current.secondary_minutes ? buffer : "");
     lv_obj_update_layout(secondary_period);
     const int reset_x = 24 + lv_obj_get_width(secondary_period) + 8;
     lv_obj_set_x(secondary_reset, reset_x);
@@ -555,33 +578,36 @@ void refresh(const RemoteState &state) {
     const bool stale = current.codex_stale || (pro_style ? hero_expired : primary_expired || secondary_expired) ||
         (current.codex_sampled_at && now > current.codex_sampled_at && now - current.codex_sampled_at > 21600);
     sampledText(current.codex_sampled_at, stale, buffer, sizeof(buffer));
-    lv_label_set_text(codex_status, !connected ? (current.supported ? "离线 · 上次数据" : "等待桌面同步") : !quota_available ? "等待额度数据" : buffer);
-    lv_obj_set_style_text_color(codex_status, color(stale || !connected ? kWarning : kMuted), 0);
-    lv_obj_set_style_text_color(primary_value, color(hero_expired ? kMuted : kWhite), 0);
+    updateText(codex_status, !connected ? (current.supported ? "离线 · 上次数据" : "等待桌面同步") : !quota_available ? "等待额度数据" : buffer);
+    updateTextColor(codex_status, color(stale || !connected ? kWarning : kMuted));
+    updateTextColor(primary_value, color(hero_expired ? kMuted : kWhite));
   } else {
-    lv_label_set_text(provider_name, current.provider_count ? "账户余额" : "在桌面端添加 API");
+    updateText(provider_name, current.provider_count ? "账户余额" : "在桌面端添加 API");
     snprintf(buffer, sizeof(buffer), "%u/%u", current.provider_index + 1, current.provider_count);
-    lv_label_set_text(provider_index, current.provider_count > 1 ? buffer : "");
-    lv_label_set_text(balance_unit, current.api_available ? current.api_unit : "");
-    lv_label_set_text(balance_value, current.api_available ? current.api_compact : "--");
-    lv_obj_set_style_text_font(balance_value, &azoria_font_usage_110, 0);
-    lv_obj_update_layout(balance_value);
-    if (lv_obj_get_width(balance_value) > 342) lv_obj_set_style_text_font(balance_value, &lv_font_montserrat_48, 0);
-    lv_obj_update_layout(balance_value);
-    lv_obj_set_pos(balance_scale, min(374, 30 + lv_obj_get_width(balance_value)), 98);
-    lv_label_set_text(balance_scale, current.api_available ? current.api_scale : "");
-    lv_label_set_text(recent_value, current.api_available ? current.api_recent : "--");
-    lv_label_set_text(requests_value, current.api_available ? current.api_requests : "--");
+    updateText(provider_index, current.provider_count > 1 ? buffer : "");
+    updateText(balance_unit, current.api_available ? current.api_unit : "");
+    if (updateText(balance_value, current.api_available ? current.api_compact : "--")) {
+      lv_obj_set_style_text_font(balance_value, &azoria_font_usage_110, 0);
+      lv_obj_update_layout(balance_value);
+      if (lv_obj_get_width(balance_value) > 342) {
+        lv_obj_set_style_text_font(balance_value, &lv_font_montserrat_48, 0);
+        lv_obj_update_layout(balance_value);
+      }
+      lv_obj_set_x(balance_scale, min(374, 30 + lv_obj_get_width(balance_value)));
+    }
+    updateText(balance_scale, current.api_available ? current.api_scale : "");
+    updateText(recent_value, current.api_available ? current.api_recent : "--");
+    updateText(requests_value, current.api_available ? current.api_requests : "--");
     sampledText(current.api_sampled_at, current.api_stale, buffer, sizeof(buffer));
     const char *message = !connected ? (current.supported ? "离线 · 上次数据" : "等待桌面同步") :
         !current.provider_count ? "请在桌面端配置 API 服务" : current.api_paused ? "已暂停 · 上次数据" :
         current.api_error ? "查询失败 · 上次数据" : !current.api_available ? "等待余额查询" : buffer;
-    lv_label_set_text(api_status, message);
-    lv_obj_set_style_text_color(api_status, color(!connected || current.api_stale || current.api_error || current.api_paused ? kWarning : kMuted), 0);
+    updateText(api_status, message);
+    updateTextColor(api_status, color(!connected || current.api_stale || current.api_error || current.api_paused ? kWarning : kMuted));
     // A refreshed account or amount also refreshes the open details dialog.
     if (!lv_obj_has_flag(modal, LV_OBJ_FLAG_HIDDEN)) {
       if (!current.api_available) resetModal();
-      else { lv_label_set_text(full_value, current.api_remaining); lv_label_set_text(full_unit, current.api_unit); }
+      else { updateText(full_value, current.api_remaining); updateText(full_unit, current.api_unit); }
     }
   }
 }

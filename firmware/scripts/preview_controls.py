@@ -244,7 +244,10 @@ int main() {
   for (int x : {86, 224}) {
     pointerAt(x, 116, true); pointerAt(x, 116, false);
     assert(x == 86 ? UsageView::active() : ComputerView::active());
-    UsageView::hide(); ComputerView::hide(); advance(200);
+    // Start just outside the visible arrow, drift, and release once.
+    const int back_x = x == 86 ? 6 : 472;
+    pointerAt(back_x, 36, true); pointerAt(back_x + 5, 40, true);
+    pointerAt(back_x + 5, 40, false); assertHome(); advance(200);
     pointerAt(x, 116, true); pointerAt(x + 4, 120, true); pointerAt(x + 4, 120, false);
     assert(x == 86 ? UsageView::active() : ComputerView::active());
     UsageView::hide(); ComputerView::hide(); advance(200);
@@ -269,6 +272,20 @@ int main() {
     assert(x == 86 ? UsageView::active() : ComputerView::active());
     UsageView::hide(); ComputerView::hide(); advance(200);
   }
+  // Return during the sweep, then close the API dialog and return from its tab.
+  fixture.usage.codex_available = fixture.usage.supported = fixture.usage.api_available = true;
+  fixture.usage.primary_remaining = 930;
+  fixture.usage.received_at_ms = millis();
+  fixture.usage.provider_count = 1;
+  pointerAt(86, 116, true); pointerAt(86, 116, false); refresh();
+  pointerAt(6, 36, true); pointerAt(6, 36, false); assertHome();
+  pointerAt(86, 116, true); pointerAt(86, 116, false);
+  pointerAt(360, 450, true); pointerAt(360, 450, false); refresh(); advance(220);
+  pointerAt(200, 195, true); pointerAt(200, 195, false); advance(200);
+  assertLabel("完整余额");
+  pointerAt(38, 338, true); pointerAt(38, 338, false); advance(200);
+  assert(UsageView::active() && !findLabel(lv_scr_act(), "完整余额"));
+  pointerAt(6, 36, true); pointerAt(6, 36, false); assertHome();
   for (const char *title : {"Codex / API", "PC Status", "电源", "壁纸"}) assertLabel(title);
   pointerAt(424,116,true); advance(1000); pointerAt(424,116,false);
   assert(TouchExtras::visible() && !Wallpaper::active());
@@ -296,6 +313,11 @@ int main() {
   advance(1100); refresh(); assert(!Wallpaper::active());
   pointerAt(424,116,true); pointerAt(424,116,false); assert(Wallpaper::active());
   noteInteraction(); refresh(); assert(Wallpaper::active()); wallpaperClicked(nullptr); assert(!Wallpaper::active()); assertHome();
+  openHomeWallpaper(); assert(Wallpaper::active());
+  openUsagePage(1); refresh(); advance(240);
+  assert(UsageView::active() && !Wallpaper::active());
+  assertLabel("账户余额");
+  pointerAt(6, 36, true); pointerAt(6, 36, false); assertHome();
   Wallpaper::result = Wallpaper::OpenResult::Empty;
   advance(350);
   assert(lv_obj_get_style_bg_opa(lv_obj_get_parent(findLabel(lv_scr_act(), "壁纸")), 0) == LV_OPA_TRANSP);
@@ -428,7 +450,8 @@ int main() {
   assert(applied_backlight == 255); assertBounds(backlight_value);
   closeBacklightPanel(nullptr); advance(40); showBacklightPanel(); advance(210);
   assert(!lv_obj_has_flag(backlight_panel, LV_OBJ_FLAG_HIDDEN));
-  hideBacklightPanel(); assert(lv_obj_has_flag(backlight_panel, LV_OBJ_FLAG_HIDDEN));
+  pointerAt(396, 58, true); pointerAt(396, 58, false); advance(210);
+  assert(lv_obj_has_flag(backlight_panel, LV_OBJ_FLAG_HIDDEN));
   showMusicView(nullptr); animateAdjustmentPanel(music_volume_panel, true);
   for (int index = 0; index < 9; ++index) {
     char name[64]; snprintf(name, sizeof(name), "motion-volume-%02d.ppm", index);
@@ -456,7 +479,8 @@ int main() {
   // Both music layouts share the same panel; exiting cancels its motion.
   showImmersiveLyrics(nullptr); animateAdjustmentPanel(music_volume_panel, true);
   advance(210); capture("touch-immersive-volume.ppm");
-  hideMusicVolume(); assert(lv_obj_has_flag(music_volume_panel, LV_OBJ_FLAG_HIDDEN));
+  pointerAt(396, 58, true); pointerAt(396, 58, false); advance(210);
+  assert(lv_obj_has_flag(music_volume_panel, LV_OBJ_FLAG_HIDDEN));
   animateAdjustmentPanel(music_volume_panel, true); advance(60); hideMusicView(nullptr); advance(300);
   assert(lv_obj_has_flag(music_volume_panel, LV_OBJ_FLAG_HIDDEN));
   assert(lv_obj_get_style_translate_y(music_volume_panel, 0) == 0);

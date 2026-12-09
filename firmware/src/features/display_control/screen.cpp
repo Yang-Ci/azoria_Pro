@@ -454,6 +454,7 @@ lv_obj_t *adjustmentPanel(lv_obj_t *parent, const char *title, const char *subti
   lv_obj_t *close = lv_btn_create(panel);
   lv_obj_set_pos(close, 388, 24);
   lv_obj_set_size(close, 44, 44);
+  lv_obj_set_ext_click_area(close, 12);
   lv_obj_set_style_bg_color(close, color(0x242428), 0);
   lv_obj_set_style_bg_color(close, color(0x3A3A40), LV_STATE_PRESSED);
   lv_obj_set_style_border_width(close, 0, 0);
@@ -935,12 +936,7 @@ void showMusicView(lv_event_t *) {
 }
 
 void showUsageView(lv_event_t *) {
-  hideBacklightPanel();
-  ComputerView::hide();
-  PowerView::hide();
-  UsageView::show();
-  last_interaction_at = millis();
-  scheduleFullRedraw();
+  openUsagePage(0);
 }
 
 void showComputerView(lv_event_t *) {
@@ -1522,6 +1518,18 @@ void openTouchExtras() {
   scheduleFullRedraw();
 }
 
+void openUsagePage(uint8_t page) {
+  if (!controls) return;
+  Wallpaper::hide();
+  if (music_view_active) hideMusicView(nullptr);
+  hideBacklightPanel();
+  if (ComputerView::active()) ComputerView::hide();
+  if (PowerView::active()) PowerView::hide();
+  UsageView::show(page);
+  noteInteraction();
+  scheduleFullRedraw();
+}
+
 void openHomeWallpaper() {
   if (!wallpaper_hint || Wallpaper::active() || music_view_active ||
       UsageView::active() || ComputerView::active() || PowerView::active()) return;
@@ -1726,7 +1734,10 @@ void refresh() {
     Wallpaper::refresh();
     return;
   }
-  UsageView::refresh(state);
+  if (UsageView::active()) {
+    UsageView::refresh(state);
+    return;
+  }
   ComputerView::refresh(state);
   PowerView::refresh(state);
   // The opaque power overlay owns the screen. Catch up the home controls and
@@ -1908,7 +1919,7 @@ void refresh() {
 }
 
 bool takeFullRedrawRequest() {
-  if (PowerView::active() || post_interaction_redraw_due == 0 ||
+  if (UsageView::active() || PowerView::active() || post_interaction_redraw_due == 0 ||
       brightness_dragging || volume_dragging ||
       static_cast<int32_t>(millis() - post_interaction_redraw_due) < 0) {
     return false;

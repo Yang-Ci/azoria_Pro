@@ -282,7 +282,7 @@ void handleLine(String line) {
     return;
   }
   if (line == "AZORIA_USAGE 0" || line == "AZORIA_USAGE 1") {
-    DisplayControl::UsageView::show(line.endsWith("1") ? 1 : 0);
+    DisplayControl::openUsagePage(line.endsWith("1") ? 1 : 0);
     Serial.println(DisplayControl::UsageView::active() ? "AZORIA_USAGE_READY" : "AZORIA_USAGE_UNAVAILABLE");
     return;
   }

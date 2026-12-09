@@ -56,7 +56,9 @@ void selectUsageProvider(uint8_t index) {
 }
 lv_color_t framebuffer[480 * 480];
 lv_color_t buffer[480 * 48];
+uint32_t flushed_pixels = 0;
 void flush(lv_disp_drv_t *driver, const lv_area_t *area, lv_color_t *pixels) {
+  flushed_pixels += lv_area_get_size(area);
   for (int y = area->y1; y <= area->y2; y++) for (int x = area->x1; x <= area->x2; x++) framebuffer[y * 480 + x] = *pixels++;
   lv_disp_flush_ready(driver);
 }
@@ -94,6 +96,14 @@ void advance(uint32_t duration) {
 void refreshFixture() {
   fixture.usage.received_at_ms = clock_ms;
   DisplayControl::UsageView::refresh(fixture);
+}
+void checkIdleRefresh(const char *page) {
+  lv_refr_now(nullptr);
+  flushed_pixels = 0;
+  advance(1100); refreshFixture(); advance(80);
+  ++fixture.usage.revision; refreshFixture(); advance(80);
+  printf("%s idle refresh and heartbeat flushed %u pixels\n", page, flushed_pixels);
+  assert(flushed_pixels == 0);
 }
 void capture(const char *name) {
   lv_obj_update_layout(lv_scr_act());
@@ -158,11 +168,16 @@ int main() {
   refreshFixture();
   assert(find(lv_scr_act(), "93%"));  // Real values appear before decorative motion.
   assert(litTicks() == 0 && lv_anim_count_running() > 0);
+  lv_refr_now(nullptr);  // Measure the sweep after the initial full-screen paint.
+  flushed_pixels = 0;
   captureSequence("motion-entrance");
+  assert(flushed_pixels < 480 * 480);  // The entire sweep should cost less than one full repaint.
+  printf("Plus entrance animation flushed %u pixels\n", flushed_pixels);
   assert(litTicks() == 57 && lv_anim_count_running() == 0);
   ++usage.revision; refreshFixture();  // A heartbeat must not replay the entrance.
   assert(litTicks() == 57 && lv_anim_count_running() == 0);
   render("touch-codex.ppm");
+  checkIdleRefresh("Codex");
   assert(find(lv_scr_act(), "93%"));
   assertContained(find(lv_scr_act(), "93%"));
   assertContained(find(lv_scr_act(), "68%"));
@@ -242,6 +257,7 @@ int main() {
   assert(lv_obj_get_style_translate_x(api_page, 0) == 0);
   assert(lv_obj_get_style_opa(api_page, 0) == LV_OPA_COVER && lv_anim_count_running() == 0);
   render("touch-api.ppm");
+  checkIdleRefresh("API");
   assert(find(lv_scr_act(), "万"));
   assert(!find(lv_scr_act(), "DeepSeek"));
   assert(find(lv_scr_act(), "1/2"));
