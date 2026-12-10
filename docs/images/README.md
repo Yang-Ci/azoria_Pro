@@ -1,13 +1,17 @@
 # UI preview assets
 
-These screenshots render the current application components with demonstration
-data. They are not photographs of a connected device or evidence of hardware
-validation. Desktop views use the actual React renderer and stylesheet; Touch
-views use the actual 480×480 LVGL screen implementation. Dropdown panels are
-closed in the documentation screenshots.
+The desktop screenshots use the React renderer and stylesheet with demonstration data.
 
-The fictional track **星夜 / YangCi Demo**, its sample lyric lines, device status,
-and wallpaper synchronization status are preview fixtures. The cover is original
+## Touch screenshots
+
+| Image in the README | Source |
+| --- | --- |
+| Home and Codex, left and center of the overview | 480×480 LVGL previews recorded on December 9, 2026. Home shows the handwritten Music title and shortcuts. Codex shows sample quota and reset times. |
+| API, right of the overview | USB framebuffer capture recorded on December 10, 2026 during the 16 MHz test. The page was waiting for desktop sync. The RGB565 pixels were rotated 180° to match the device orientation. |
+| Music player and idle animation | December 9 LVGL playback screenshot and 120-frame idle animation from the controls preview. The GIF plays each frame for 80 ms. |
+
+The fictional track **星夜 / YangCi Demo**, its sample lyric lines, and the device
+and wallpaper status in the desktop previews are fixtures. The cover is original
 demo artwork, not the official artwork of a music release. Actual playback uses
 the artwork returned by the detected player or supported music metadata provider.
 

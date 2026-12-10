@@ -110,11 +110,18 @@ track information, lyrics, and playback state.
 
 ## AZORIA Touch interface
 
-![AZORIA Touch normal views: display controls, music, and immersive lyrics](docs/images/azoria-touch-ui-overview.png)
+![Touch home brightness and volume controls, Codex quota gauges, and the API balance page waiting for desktop sync](docs/images/azoria-touch-ui-overview.png)
+
+The overview shows Home, Codex quota, and API balance from left to right. The API screenshot was captured on the Touch on December 10, 2026, with the GC9503 panel running at a 16 MHz pixel clock.
+
+| Now playing · highlighted lyric | No music · particles drift around the note |
+| --- | --- |
+| ![Handwritten Music title above the track, three lyric lines, progress bar, and playback controls](docs/images/azoria-touch-music.png) | ![Teal particles moving horizontally around the music note while the player is idle](docs/images/azoria-touch-music-idle.gif) |
 
 | View | Features and gestures |
 | --- | --- |
 | Home | Time and connection status, display brightness, audio, mute, and input targets. Swipe down from the top to adjust the small screen's backlight. |
+| Codex / API | Tap **Codex / API** on Home and use the bottom tabs to switch views. Codex shows remaining quota and reset times. Tap the API balance to see the full amount. |
 | Music | Tap the **Music** wordmark to see artwork, track information, lyrics, progress, and playback controls. |
 | Immersive lyrics | Tap the current lyric to enter a large-text lyric view; tap the page to return to Music. |
 | Volume gesture | Swipe down from the top of either music view to adjust volume, synchronized with Home and Desktop. Swipe up or tap × to close and stay on the current page. Home's backlight panel also closes with a swipe up. |
@@ -126,10 +133,7 @@ BLE works independently for everyday controls, track information, and lyrics.
 LAN.** Live playback uses artwork from the player or supported music service;
 the documentation's demo cover does not replace live track artwork.
 
-Desktop screenshots render the current React components; Touch screenshots
-render the current 480×480 LVGL implementation. Device status, the fictional
-track “星夜 / YangCi Demo,” and lyrics are demonstration data, with original demo
-artwork. See [screenshot and asset notes](docs/images/README.md).
+Desktop screenshots come from the React interface. The Home, Codex, and Music views come from the December 9 LVGL previews, using sample quota data and the fictional track “星夜” by YangCi Demo. See the [screenshot and asset notes](docs/images/README.md).
 
 For the enclosure, print `hardware/enclosure/v3/azoria-touch-all-v3.stl` to produce
 the front, rear, and both stand designs on one plate. The [V3 package](hardware/enclosure/v3/)
