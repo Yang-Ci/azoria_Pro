@@ -653,6 +653,12 @@ export class LanController {
           batteryStatus: data.batteryStatus, mode: data.mode, dataAvailable: data.available,
           ...touchBluetoothStatus(data, index), ...this.touchSleep?.settings() })
       }
+      if (request.method === "POST" && request.url === "/v1/power/backlight") {
+        if (!this.memories?.authorized(request.headers.authorization)) return this.json(response, 401, { error: "pairing required" })
+        if (!this.displayPower) return this.json(response, 404, { error: "power unavailable" })
+        this.displayPower.reportBacklight((await this.body(request)).receipt, "wifi")
+        return this.json(response, 200, { accepted: true })
+      }
       if (request.method === "POST" && request.url === "/v1/power/control") {
         if (!this.displayPower) return this.json(response, 404, { error: "power unavailable" })
         const body = await this.body(request)

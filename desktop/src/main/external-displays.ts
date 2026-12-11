@@ -8,6 +8,7 @@ export interface DisplayLayout {
   layoutMode: number
 }
 export interface DisplayPowerBackend {
+  lockSession?(): Promise<void>
   capture(): Promise<DisplayLayout>
   isolate(layout: DisplayLayout): Promise<void>
   restore(layout: DisplayLayout): Promise<void>
@@ -72,6 +73,11 @@ print(json.dumps({"ok":True}))
 `
 
 export class GnomeDisplayPowerBackend implements DisplayPowerBackend {
+  async lockSession(): Promise<void> {
+    await run("/usr/bin/gdbus", ["call", "--session", "--dest", "org.gnome.ScreenSaver",
+      "--object-path", "/org/gnome/ScreenSaver", "--method", "org.gnome.ScreenSaver.Lock"], { timeout: 8000 })
+  }
+
   watchChanges(changed: () => void): () => void {
     if (process.platform !== "linux") return () => undefined
     const watcher = spawn("/usr/bin/python3", ["-c", String.raw`

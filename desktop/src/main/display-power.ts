@@ -4,6 +4,7 @@ import type { DisplaySchedule, DisplayScheduleUpdate, ExternalPowerAction, Exter
 import { latestDisplayEnd, defaultDisplaySchedule, displayScheduleOn, displaySchedulePaused, nextDisplayChange, nextDisplayWake, updateDisplaySchedule, validateDisplaySchedule } from "../shared/display-schedule"
 import { writeAtomicJson } from "./atomic-json"
 import { GnomeDisplayPowerBackend, type DisplayLayout, type DisplayPowerBackend } from "./external-displays"
+import type { LocalLogger } from "./logger"
 import type { TouchSleepManager } from "./touch-sleep"
 import type { MonitorController, DisplayPowerTarget } from "./monitor"
 
@@ -35,10 +36,12 @@ export class DisplayPowerManager {
   private topologySync?: Promise<ExternalPowerState>
   private pendingSync?: Promise<ExternalPowerState>
   private controlGeneration = 0
+  private readonly lastBacklightSequence = new Map<string, number>()
   private queue: Promise<unknown> = Promise.resolve()
   constructor(directory: string, private readonly sleep: TouchSleepManager, private readonly monitor: MonitorController,
     private readonly backend: DisplayPowerBackend = new GnomeDisplayPowerBackend(),
-    private readonly idleSeconds: () => Promise<number | null> = async () => null) { this.filename = path.join(directory, "external-display-power.json") }
+    private readonly idleSeconds: () => Promise<number | null> = async () => null,
+    private readonly logger?: LocalLogger) { this.filename = path.join(directory, "external-display-power.json") }
   async initialize(): Promise<void> {
     try {
       const data = JSON.parse(await readFile(this.filename, "utf8")) as SavedPower
@@ -93,6 +96,22 @@ export class DisplayPowerManager {
     const awake = !this.state.off || scheduledWakePending || sleepAt !== null && +now < sleepAt || wakeAt !== null && +now >= wakeAt
     return { awake, sleepAt: sleepAt === null ? null : new Date(sleepAt).toISOString(), wakeAt: wakeAt === null ? null : new Date(wakeAt).toISOString() }
   }
+  reportBacklight(receipt: unknown, transport: "wifi" | "ble", now = new Date()): void {
+    const match = typeof receipt === "string" && /^([0-9a-f]{12})\/([0-9a-f]{8})\/(\d{1,10})\/([01])\/(\d{1,10})$/i.exec(receipt)
+    if (!match) throw new Error("Touch 背光回执格式无效")
+    const [, device, boot, rawSequence, state, rawAge] = match
+    const sequence = Number(rawSequence), age = Number(rawAge)
+    if (!sequence || sequence > 0xffffffff || age > 0xffffffff) throw new Error("Touch 背光回执数值无效")
+    const session = device + "/" + boot
+    const previous = this.lastBacklightSequence.get(session) ?? 0
+    if (sequence <= previous) return
+    const appliedAt = new Date(now.getTime() - age)
+    this.logger?.info("touch.backlight_applied", { device, boot, sequence, awake: state === "1", transport,
+      appliedAt: appliedAt.toISOString(), missedEvents: previous ? sequence - previous - 1 : undefined,
+      message: `Touch 已于 ${appliedAt.toLocaleTimeString("zh-CN")} ${state === "1" ? "亮屏" : "熄屏"}` })
+    this.lastBacklightSequence.set(session, sequence)
+    if (this.lastBacklightSequence.size > 128) this.lastBacklightSequence.delete(this.lastBacklightSequence.keys().next().value!)
+  }
   touchStatus() {
     const state = this.snapshot()
     return { externalPowerSupported: state.supported, externalScreensOff: state.off, externalScreenCount: state.externalCount,
@@ -128,6 +147,16 @@ export class DisplayPowerManager {
     if (!layout.monitors.some(item => item.builtin)) throw new Error("没有可用的笔记本内屏，不能关闭全部外接屏")
     if (!layout.monitors.some(item => !item.builtin)) throw new Error("没有已连接的外接屏")
     const targets = await this.monitor.displayPowerTargets()
+    if (reason === "schedule" && this.state.schedule.enabled && this.state.schedule.lockOnScheduledOff) {
+      try {
+        if (!this.backend.lockSession) throw new Error("当前桌面不支持锁屏")
+        await this.backend.lockSession()
+        this.logger?.info("display.schedule_lock", { message: "系统已接受计划熄屏的锁屏请求" })
+      } catch (error) {
+        this.logger?.error("display.schedule_lock_failed", { error: String(error) })
+        throw error
+      }
+    }
     const previous = this.state
     await this.store({ ...this.state, off: true, reason, layout, targets, wakeUntil: 0, offSince: now.getTime(), automaticOffCheck: null })
     try {
@@ -136,6 +165,7 @@ export class DisplayPowerManager {
         await this.backend.isolate(layout)
       })
       this.layout = layout
+      this.logger?.info("display.external_off", { reason, message: "外接屏已关闭输出" })
     } catch (error) {
       const rollbackFailures: unknown[] = []
       for (const target of targets) await this.monitor.setDisplayPower(target, target.originalValue).catch(failure => { rollbackFailures.push(failure) })
@@ -162,7 +192,9 @@ export class DisplayPowerManager {
       })
       this.layout = await this.backend.capture()
     }
+    const wasOff = this.state.off
     await this.store({ ...this.state, off: false, reason: null, layout: null, targets: [], wakeUntil, offSince: null })
+    if (wasOff) this.logger?.info("display.external_on", { manual, message: "外接屏输出已恢复" })
   }
   private async syncNow(now: Date, capturedLayout?: DisplayLayout): Promise<void> {
     this.deferredUntil = null
@@ -196,6 +228,9 @@ export class DisplayPowerManager {
           const at = +now + delay
           await this.store({ ...this.state, automaticOffCheck: { periodEnd, at } })
           this.deferredUntil = at
+          this.logger?.info("display.off_deferred", { idleSeconds: idle, delayMinutes: plan.activityDelayMinutes,
+            nextCheckAt: new Date(at).toISOString(),
+            message: `检测到电脑输入，熄屏延后 ${plan.activityDelayMinutes} 分钟，${new Date(at).toLocaleTimeString("zh-CN")} 再次检查` })
           return
         }
       }

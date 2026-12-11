@@ -474,7 +474,7 @@ export default function App() {
                     <span className="font-medium">{record.event}</span>
                     <span className="font-mono text-xs text-zinc-500">{record.control ?? "--"}</span>
                   </div>
-                  {record.error && <p className="text-xs text-zinc-500">{record.error}</p>}
+                  {record.message && <p className="text-xs text-zinc-500">{record.message}</p>}
                 </div>
               ))}
               {!diagnostics?.records.length && <p className="text-sm text-zinc-500">暂无事件</p>}

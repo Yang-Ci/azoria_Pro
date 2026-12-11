@@ -91,6 +91,7 @@ const api: DesktopApi = {
     remove: () => ipcRenderer.invoke("wallpaper:remove"),
   },
   touchSleep: {
+    reportBacklight: (receipt) => ipcRenderer.invoke("touch-sleep:backlight", receipt),
     settings: () => ipcRenderer.invoke("touch-sleep:settings"),
     update: (input) => ipcRenderer.invoke("touch-sleep:update", input),
   },

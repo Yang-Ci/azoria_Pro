@@ -24,9 +24,11 @@ async function fixture(t) {
   const backend = { capture: async () => structuredClone(actual), isolate: async () => { if (failOff) throw Error('isolate failed'); calls.push('off'); actual.groups = layout.groups.slice(0, 1) }, restore: async () => { calls.push('on'); actual = structuredClone(layout) } }
   const monitor = { displayPowerTargets: async () => [{ id: 'a', originalValue: 1, offValue: 4 }], setDisplayPower: async (_, v) => calls.push(v), coordinateBrightness: work => work() }
   const sleep = { settings: () => ({ active: false }) }
-  const power = new DisplayPowerManager(directory, sleep, monitor, backend, async () => idle)
+  const logs = []
+  const record = (event, fields) => logs.push({ event, ...fields })
+  const power = new DisplayPowerManager(directory, sleep, monitor, backend, async () => idle, { info: record, error: record })
   await power.initialize()
-  return { power, calls, directory, backend, monitor, sleep, setIdle: value => { idle = value }, reconnect: () => { actual = structuredClone(layout) }, fail: () => { failOff = true } }
+  return { power, calls, logs, directory, backend, monitor, sleep, setIdle: value => { idle = value }, reconnect: () => { actual = structuredClone(layout) }, fail: () => { failOff = true } }
 }
 
 test('all minutes in an office week, exact boundaries and Friday through Monday', () => {
@@ -332,4 +334,46 @@ test('linked backlight keeps old firmware wire windows active, including midnigh
     assert.equal(touchBacklightWire({ awake: true }, now).touchSleepEnabled, false)
   }
   assert.deepEqual(touchBacklightWire(undefined), {})
+})
+
+test('records each new input deadline and locks before the scheduled power transition', async t => {
+  const f = await fixture(t)
+  f.backend.lockSession = async () => { f.calls.push('lock') }
+  await f.power.updateSchedule({ revision: 0, enabled: true, ...follow, lockOnScheduledOff: true }, at(19, 17))
+  f.setIdle(5)
+  for (const minute of [10, 15, 20]) await f.power.sync(at(19, 18, minute))
+  assert.deepEqual(f.calls, [])
+  assert.deepEqual(f.logs.map(e => [e.event, e.nextCheckAt]), [20, 30].map(m =>
+    ['display.off_deferred', at(19, 18, m).toISOString()]))
+  f.setIdle(60)
+  await f.power.sync(at(19, 18, 30))
+  await f.power.sync(at(19, 18, 31))
+  assert.deepEqual(f.calls, ['lock', 4, 'off'])
+  assert.equal(f.logs.at(-1).event, 'display.external_off')
+})
+
+test('a failed lock keeps the schedule eligible to retry', async t => {
+  const f = await fixture(t)
+  f.backend.lockSession = async () => { throw Error('lock unavailable') }
+  await f.power.updateSchedule({ revision: 0, enabled: true, lockOnScheduledOff: true }, at(19, 17))
+  await assert.rejects(f.power.sync(at(19, 19)), /lock unavailable/)
+  assert.equal(f.power.snapshot().off, false)
+  assert.equal(f.logs.at(-1).event, 'display.schedule_lock_failed')
+  f.backend.lockSession = async () => {}
+  assert.equal((await f.power.sync(at(19, 19, 1))).off, true)
+})
+
+test('device receipts preserve transition time and deduplicate retries across transports', async t => {
+  const f = await fixture(t)
+  const now = at(19, 18, 10)
+  const receipt = 'abcdef012345/1234abcd/1/0/15000'
+  f.power.reportBacklight(receipt, 'wifi', now)
+  f.power.reportBacklight(receipt, 'ble', now)
+  assert.equal(f.logs.length, 1)
+  assert.equal(f.logs[0].awake, false)
+  assert.equal(f.logs[0].appliedAt, new Date(+now - 15000).toISOString())
+  assert.throws(() => f.power.reportBacklight('invalid', 'wifi', now))
+  f.power.reportBacklight('abcdef012345/1234abcd/3/1/100', 'ble', now)
+  assert.equal(f.logs[1].awake, true)
+  assert.equal(f.logs[1].missedEvents, 1)
 })

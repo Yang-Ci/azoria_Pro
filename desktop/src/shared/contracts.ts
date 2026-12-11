@@ -425,6 +425,7 @@ export interface DisplaySchedule {
   enabled: boolean
   week: DisplayTimeRange[][]
   resumeDate: string | null
+  lockOnScheduledOff?: boolean
   activityDelayMinutes?: number
   touchFollow?: boolean
   touchWakeLeadMinutes?: number
@@ -438,6 +439,7 @@ export interface DisplayScheduleUpdate {
   periods?: DisplayTimeRange[]
   copyTo?: number[]
   resumeDate?: string | null
+  lockOnScheduledOff?: boolean
   activityDelayMinutes?: number
   touchFollow?: boolean
   touchWakeLeadMinutes?: number
@@ -545,6 +547,7 @@ export interface DesktopApi {
     remove(): Promise<void>
   }
   touchSleep: {
+    reportBacklight(receipt: string): Promise<void>
     settings(): Promise<TouchSleepSettings>
     update(input: TouchSleepUpdate): Promise<TouchSleepSettings>
   }

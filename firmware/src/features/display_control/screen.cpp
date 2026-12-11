@@ -199,17 +199,17 @@ void applyRotation(uint16_t degrees) {
   Serial.printf("TOUCH_ROTATION=%u\n", degrees);
 }
 
-void applyBacklight(int value) {
+bool applyBacklight(int value) {
   current_backlight_percent = constrain(value, kMinBacklightPercent, 100);
   const int scaled = (current_backlight_percent * 255 + 50) / 100;
-  Board::setBacklight(static_cast<uint8_t>(scaled));
+  return Board::setBacklight(static_cast<uint8_t>(scaled));
 }
 
 void applyTouchSleep(bool active) {
   if (touch_sleep_applied == active) return;
+  if (active ? !Board::setBacklight(0) : !applyBacklight(current_backlight_percent)) return;
   touch_sleep_applied = active;
-  if (active) Board::setBacklight(0);
-  else applyBacklight(current_backlight_percent);
+  reportBacklight(!active);
 }
 
 bool touchSleepActive(const RemoteState &state) {
@@ -1547,7 +1547,7 @@ void showScreen() {
   lv_obj_set_scroll_dir(controls, LV_DIR_NONE);
   current_backlight_percent = loadBacklightSetting();
   wallpaper_idle_minutes = loadWallpaperIdleMinutes();
-  applyBacklight(current_backlight_percent);
+  if (applyBacklight(current_backlight_percent)) reportBacklight(true);
   lv_obj_add_event_cb(
       controls, screenGesture, LV_EVENT_GESTURE, nullptr);
 

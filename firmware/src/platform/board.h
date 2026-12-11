@@ -43,7 +43,7 @@ bool readTouch(uint16_t &x, uint16_t &y);
 void printTouchDiagnostics();
 bool readTouchSnapshot(TouchSnapshot &snapshot);
 void printTouchSnapshot(const TouchSnapshot &snapshot);
-void setBacklight(uint8_t value);
+bool setBacklight(uint8_t value);
 bool setRotation(uint16_t degrees);
 uint16_t rotation();
 uint16_t currentFrameBufferRotation();

@@ -360,10 +360,10 @@ void printTouchDiagnostics() {
   Serial.println();
 }
 
-void setBacklight(uint8_t value) {
-  if (!backlight) return;
+bool setBacklight(uint8_t value) {
+  if (!backlight) return false;
   int percent = (static_cast<int>(value) * 100 + 127) / 255;
-  backlight->setBrightness(percent);
+  return backlight->setBrightness(percent);
 }
 
 bool setRotation(uint16_t degrees) {

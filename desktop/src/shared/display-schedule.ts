@@ -22,8 +22,10 @@ export function validateDisplaySchedule(input: DisplaySchedule): DisplaySchedule
   for (const value of [input.activityDelayMinutes ?? 0, input.touchWakeLeadMinutes ?? 10, input.touchSleepDelayMinutes ?? 10]) {
     if (!Number.isInteger(value) || value < 0 || value > 120) throw new Error("联动与延后时间须为 0–120 分钟")
   }
+  if (input.lockOnScheduledOff !== undefined && typeof input.lockOnScheduledOff !== "boolean") throw new Error("自动锁屏开关无效")
   if (input.touchFollow !== undefined && typeof input.touchFollow !== "boolean") throw new Error("Touch 联动开关无效")
   return { revision: input.revision, enabled: input.enabled, week: input.week.map(validateDisplayPeriods), resumeDate: input.resumeDate,
+    lockOnScheduledOff: input.lockOnScheduledOff ?? false,
     activityDelayMinutes: input.activityDelayMinutes ?? 0, touchFollow: input.touchFollow ?? false,
     touchWakeLeadMinutes: input.touchWakeLeadMinutes ?? 10, touchSleepDelayMinutes: input.touchSleepDelayMinutes ?? 10 }
 }
@@ -40,6 +42,7 @@ export function updateDisplaySchedule(current: DisplaySchedule, input: DisplaySc
   }
   const next = validateDisplaySchedule({ revision: current.revision + 1, enabled: input.enabled ?? current.enabled,
     week, resumeDate: input.resumeDate === undefined ? current.resumeDate : input.resumeDate,
+    lockOnScheduledOff: input.lockOnScheduledOff ?? current.lockOnScheduledOff,
     activityDelayMinutes: input.activityDelayMinutes ?? current.activityDelayMinutes,
     touchFollow: input.touchFollow ?? current.touchFollow,
     touchWakeLeadMinutes: input.touchWakeLeadMinutes ?? current.touchWakeLeadMinutes,

@@ -84,6 +84,13 @@ String pending_result_control;
 String pending_result_response;
 bool pending_result_ready = false;
 String command_boot_nonce;
+
+// The UI records driver-confirmed changes even before the network task starts.
+struct BacklightEvent { uint32_t sequence, at_ms; bool awake; };
+constexpr size_t kBacklightHistory = 32;
+BacklightEvent backlight_events[kBacklightHistory]{};
+uint32_t backlight_sequence = 0;
+portMUX_TYPE backlight_mux = portMUX_INITIALIZER_UNLOCKED;
 char music_commands[4][16]{};
 uint32_t music_command_positions[4]{};
 constexpr size_t kMusicArtworkBytes = 64 * 64 * 2;
@@ -1342,6 +1349,32 @@ bool readPower() {
   return true;
 }
 
+void sendBacklightEvent() {
+  static uint32_t delivered = 0, next_attempt = 0;
+  const uint32_t now = millis();
+  if (static_cast<int32_t>(now - next_attempt) < 0 && next_attempt) return;
+  portENTER_CRITICAL(&backlight_mux);
+  const uint32_t pending = backlight_sequence - delivered;
+  BacklightEvent event{};
+  if (pending) {
+    const uint32_t oldest = pending > kBacklightHistory ? backlight_sequence - kBacklightHistory : delivered;
+    event = backlight_events[oldest % kBacklightHistory];
+  }
+  portEXIT_CRITICAL(&backlight_mux);
+  if (!pending) return;
+  char body[128];
+  snprintf(body, sizeof(body), "{\"receipt\":\"%s/%s/%lu/%u/%lu\"}", device_id.c_str(),
+           command_boot_nonce.c_str(), (unsigned long)event.sequence, event.awake ? 1 : 0,
+           (unsigned long)(now - event.at_ms));
+  String response;
+  if (request("POST", "/v1/power/backlight", body, response)) {
+    delivered = event.sequence;
+    next_attempt = 0;
+  } else {
+    next_attempt = millis() + 15000;
+  }
+}
+
 void remoteTask(void *) {
   uint32_t last_power = 0;
   uint32_t last_status = 0;
@@ -1408,6 +1441,7 @@ void remoteTask(void *) {
       last_registration = millis();
     }
 
+    sendBacklightEvent();
     char power_action[12]{};
     xSemaphoreTake(state_mutex, portMAX_DELAY);
     if (pending_power_action[0]) {
@@ -1494,6 +1528,14 @@ bool enqueueLatest(Command command) {
 }
 
 }  // namespace
+
+void reportBacklight(bool awake) {
+  const uint32_t now = millis();
+  portENTER_CRITICAL(&backlight_mux);
+  const uint32_t index = backlight_sequence++ % kBacklightHistory;
+  backlight_events[index] = {backlight_sequence, now, awake};
+  portEXIT_CRITICAL(&backlight_mux);
+}
 
 void startRemote(const DeviceConfig &config) {
   remote_config = config;

@@ -733,6 +733,10 @@ bool bleTransportRequest(const char *method, const String &path,
     }
     return decodeStatus(wire, response);
   }
+  if (!strcmp(method, "POST") && path == "/v1/power/backlight" && body) {
+    return exchange(unsigned_request + "|B|" + jsonString(body, "receipt"), request_id, wire, timeout_ms) &&
+           field(wire, 3) == "B" && field(wire, 4) == "1";
+  }
   if ((!strcmp(method, "GET") && (path == "/v1/power/status" || path.startsWith("/v1/power/status?device="))) ||
       (!strcmp(method, "POST") && path == "/v1/power/control" && body)) {
     const bool reading = !strcmp(method, "GET");

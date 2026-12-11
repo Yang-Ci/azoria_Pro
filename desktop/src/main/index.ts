@@ -194,7 +194,7 @@ if (hasInstanceLock) void app.whenReady().then(async () => {
   app.once("before-quit", () => wallpaper.stop())
   const touchSleep = new TouchSleepManager(app.getPath("userData"))
   await measureStartup("touch-sleep", () => touchSleep.initialize())
-  const displayPower = new DisplayPowerManager(app.getPath("userData"), touchSleep, monitor, undefined, () => systemIdleSeconds(() => powerMonitor.getSystemIdleTime()))
+  const displayPower = new DisplayPowerManager(app.getPath("userData"), touchSleep, monitor, undefined, () => systemIdleSeconds(() => powerMonitor.getSystemIdleTime()), logger)
   await measureStartup("display-power", () => displayPower.initialize())
   displayPower.start()
   app.once("before-quit", () => displayPower.stop())
@@ -433,6 +433,7 @@ if (hasInstanceLock) void app.whenReady().then(async () => {
   ipcMain.handle("wallpaper:set-idle-minutes", (_event, minutes: number) => wallpaper.setIdleMinutes(minutes))
   ipcMain.handle("wallpaper:upload", (_event, input) => wallpaper.upload(input))
   ipcMain.handle("wallpaper:remove", () => wallpaper.remove())
+  ipcMain.handle("touch-sleep:backlight", (_event, receipt) => { requireTouchControl(); displayPower.reportBacklight(receipt, "ble") })
   ipcMain.handle("touch-sleep:settings", () => ({ ...touchSleep.settings(), externalFollow: displayPower.snapshot().touchBacklight }))
   ipcMain.handle("touch-sleep:update", async (_event, input) => {
     const settings = await touchSleep.update(input)

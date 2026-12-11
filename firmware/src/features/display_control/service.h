@@ -108,6 +108,7 @@ struct RemoteState {
   uint32_t revision = 0;
 };
 
+void reportBacklight(bool awake);
 void startRemote(const DeviceConfig &config);
 DeviceConfig getDesktopConfig();
 RemoteState getRemoteState();

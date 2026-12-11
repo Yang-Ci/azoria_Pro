@@ -74,7 +74,7 @@ export class LocalLogger {
         timestamp: typeof parsed.timestamp === "string" ? parsed.timestamp : "",
         level: level === "warn" || level === "error" ? level : "info",
         event: typeof parsed.event === "string" ? parsed.event : "",
-        message: typeof parsed.error === "string" ? parsed.error : "",
+        message: typeof parsed.message === "string" ? parsed.message : typeof parsed.error === "string" ? parsed.error : "",
         control: typeof parsed.control === "string" ? parsed.control : undefined,
         source: typeof parsed.source === "string" ? parsed.source : undefined,
         transport: typeof parsed.transport === "string" ? parsed.transport : undefined,
