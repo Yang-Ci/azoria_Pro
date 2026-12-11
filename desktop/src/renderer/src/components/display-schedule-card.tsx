@@ -53,7 +53,7 @@ export function DisplayScheduleCard({ state, pending, onControl, onSave, onMessa
       <CardDescription>在 YangCi 设置两块外接屏的作息；Touch 保留一键熄屏与恢复，笔记本内屏保持可用。</CardDescription></CardHeader>
     <CardContent className="space-y-5">
       <p className="text-sm text-zinc-400">{state.externalCount} 块外接屏 · {state.off ? "已熄灭" : "正常显示"} · {state.override ? `手动${state.override.on ? "亮屏" : "熄屏"}，${state.override.until ? `${new Date(state.override.until).toLocaleString("zh-CN")}恢复自动` : "保持至主动恢复自动"}` : state.schedule?.enabled ? displaySchedulePaused(state.schedule) ? "计划暂停中" : "自动计划中" : "手动控制"}</p>
-      {state.deferredUntil && <p role="status" className="text-sm text-cyan-200">检测到电脑输入，自动熄屏已推迟至 {new Date(state.deferredUntil).toLocaleTimeString("zh-CN")}；到时再检查前 1 分钟是否有输入。</p>}
+      {state.deferredUntil && <p role="status" className="text-sm text-cyan-200">检测到电脑输入，自动{state.off ? "锁屏" : "熄屏"}已推迟至 {new Date(state.deferredUntil).toLocaleTimeString("zh-CN")}；到时再检查前 1 分钟是否有输入。</p>}
       {state.activityAvailable === false && !state.off && <p role="status" className="text-sm text-amber-300">暂时无法读取输入活动，已暂缓自动熄屏。手动熄屏仍可使用。</p>}
       {state.touchBacklight && <p className="text-sm text-zinc-400">Touch：{state.touchBacklight.awake ? "亮屏" : "息屏"}{state.off && state.touchBacklight.awake && state.touchBacklight.sleepAt && new Date(state.touchBacklight.sleepAt) > new Date() ? `，${new Date(state.touchBacklight.sleepAt).toLocaleTimeString("zh-CN")} 息屏` : ""}{state.touchBacklight.wakeAt && new Date(state.touchBacklight.wakeAt) > new Date() ? ` · 下次提前亮屏 ${new Date(state.touchBacklight.wakeAt).toLocaleString("zh-CN")}` : ""}</p>}
       <div className="space-y-2">

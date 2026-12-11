@@ -541,12 +541,16 @@ bool prepareDownloadStorage(size_t size) {
 
 bool download(const String &host, uint16_t port, const String &expected_hash,
               size_t expected_size, bool cache_asset = false, const String &memory_token = String()) {
-  // Keep the transfer buffer out of the internal RAM used by networking.
+  // The single download worker writes whole sectors from aligned internal RAM.
+  // An unaligned or PSRAM source makes SDSPI allocate a DMA buffer mid-write.
+  alignas(4) static uint8_t card_buffer[1024];  // Internal DRAM .bss on ESP32-S3.
+  const size_t capacity = using_sd ? sizeof(card_buffer) : kDownloadBufferSize;
   std::unique_ptr<uint8_t, decltype(&heap_caps_free)> buffer(
-      static_cast<uint8_t *>(heap_caps_malloc(
-          kDownloadBufferSize, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)),
+      using_sd ? nullptr : static_cast<uint8_t *>(heap_caps_malloc(
+          capacity, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)),
       heap_caps_free);
-  if (!buffer) {
+  uint8_t *data = using_sd ? card_buffer : buffer.get();
+  if (!data) {
     Serial.println("WALLPAPER_SYNC,rejected=memory");
     return false;
   }
@@ -571,6 +575,7 @@ bool download(const String &host, uint16_t port, const String &expected_hash,
   mbedtls_sha256_starts(&sha, 0);
   NetworkClient *stream = http.getStreamPtr();
   size_t received = 0;
+  size_t buffered = 0;
   uint32_t last_data = millis();
   bool ok = true;
   while (received < expected_size) {
@@ -583,20 +588,28 @@ bool download(const String &host, uint16_t port, const String &expected_hash,
       delay(2);
       continue;
     }
-    const size_t wanted = min(kDownloadBufferSize,
+    const size_t wanted = min(capacity - buffered,
                              min(available, expected_size - received));
-    const int count = stream->readBytes(buffer.get(), wanted);
+    const int count = stream->readBytes(data + buffered, wanted);
     if (count > 0 && received == 0 && (cache_asset || prepareDownloadStorage(expected_size))) {
       file = storage->open(!memory_token.isEmpty() ? TouchExtras::kMemoryTemp : (cache_asset ? kAssetTemp : kTemporaryPath), "w");
       if (file && using_sd) file.setBufferSize(512);
     }
-    if (count <= 0 || !file || file.write(buffer.get(), count) != static_cast<size_t>(count)) {
+    if (count <= 0 || !file) {
       ok = false;
       break;
     }
-    mbedtls_sha256_update(&sha, buffer.get(), count);
+    buffered += count;
     received += count;
     last_data = millis();
+    if (buffered == capacity || received == expected_size) {
+      if (file.write(data, buffered) != buffered) {
+        ok = false;
+        break;
+      }
+      mbedtls_sha256_update(&sha, data, buffered);
+      buffered = 0;
+    }
   }
   uint8_t digest[32]{};
   mbedtls_sha256_finish(&sha, digest);

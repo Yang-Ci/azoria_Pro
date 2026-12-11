@@ -377,3 +377,24 @@ test('device receipts preserve transition time and deduplicate retries across tr
   assert.equal(f.logs[1].awake, true)
   assert.equal(f.logs[1].missedEvents, 1)
 })
+
+test('a manual early-off still locks at the end of the workday after any input delays', async t => {
+  const f = await fixture(t)
+  f.backend.lockSession = async () => { f.calls.push('lock') }
+  await f.power.updateSchedule({ revision: 0, enabled: true, ...follow, lockOnScheduledOff: true }, at(19, 17))
+  await f.power.control('off', at(19, 18, 2))
+  assert.deepEqual(f.calls, [4, 'off'])
+  f.setIdle(8)
+  await f.power.sync(at(19, 18, 10))
+  assert.equal(f.logs.at(-1).event, 'display.lock_deferred')
+  f.setIdle(90)
+  await f.power.sync(at(19, 18, 19))
+  assert.deepEqual(f.calls, [4, 'off'])
+  await f.power.sync(at(19, 18, 20))
+  const saved = JSON.parse(await readFile(path.join(f.directory, 'external-display-power.json')))
+  const restored = new DisplayPowerManager(f.directory, f.sleep, f.monitor, f.backend, async () => 90)
+  restored.state = saved
+  restored.supported = true
+  await restored.sync(at(19, 18, 21))
+  assert.deepEqual(f.calls, [4, 'off', 'lock'])
+})

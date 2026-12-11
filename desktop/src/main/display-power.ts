@@ -18,9 +18,10 @@ interface SavedPower {
   schedule: DisplaySchedule
   manualOverride: { on: boolean; until: number | null } | null
   offSince: number | null
+  lockedPeriodEnd: number | null
   automaticOffCheck: { periodEnd: number; at: number } | null
 }
-const defaults: SavedPower = { linked: false, off: false, reason: null, layout: null, targets: [], wakeUntil: 0, schedule: defaultDisplaySchedule(), manualOverride: null, offSince: null, automaticOffCheck: null }
+const defaults: SavedPower = { linked: false, off: false, reason: null, layout: null, targets: [], wakeUntil: 0, schedule: defaultDisplaySchedule(), manualOverride: null, offSince: null, lockedPeriodEnd: null, automaticOffCheck: null }
 
 export class DisplayPowerManager {
   private readonly filename: string
@@ -147,16 +148,6 @@ export class DisplayPowerManager {
     if (!layout.monitors.some(item => item.builtin)) throw new Error("没有可用的笔记本内屏，不能关闭全部外接屏")
     if (!layout.monitors.some(item => !item.builtin)) throw new Error("没有已连接的外接屏")
     const targets = await this.monitor.displayPowerTargets()
-    if (reason === "schedule" && this.state.schedule.enabled && this.state.schedule.lockOnScheduledOff) {
-      try {
-        if (!this.backend.lockSession) throw new Error("当前桌面不支持锁屏")
-        await this.backend.lockSession()
-        this.logger?.info("display.schedule_lock", { message: "系统已接受计划熄屏的锁屏请求" })
-      } catch (error) {
-        this.logger?.error("display.schedule_lock_failed", { error: String(error) })
-        throw error
-      }
-    }
     const previous = this.state
     await this.store({ ...this.state, off: true, reason, layout, targets, wakeUntil: 0, offSince: now.getTime(), automaticOffCheck: null })
     try {
@@ -174,6 +165,17 @@ export class DisplayPowerManager {
       else throw new Error("息屏失败，部分屏幕尚未恢复；恢复布局已保留，请点击恢复外接屏重试")
       throw error
     }
+  }
+  private async lockForPeriod(periodEnd: number): Promise<void> {
+    try {
+      if (!this.backend.lockSession) throw new Error("当前桌面不支持锁屏")
+      await this.backend.lockSession()
+    } catch (error) {
+      this.logger?.error("display.schedule_lock_failed", { error: String(error) })
+      throw error
+    }
+    await this.store({ ...this.state, lockedPeriodEnd: periodEnd })
+    this.logger?.info("display.schedule_lock", { message: "系统已接受计划熄屏的锁屏请求" })
   }
   private async on(manual: boolean, now: Date): Promise<void> {
     let wakeUntil = 0
@@ -193,7 +195,7 @@ export class DisplayPowerManager {
       this.layout = await this.backend.capture()
     }
     const wasOff = this.state.off
-    await this.store({ ...this.state, off: false, reason: null, layout: null, targets: [], wakeUntil, offSince: null })
+    await this.store({ ...this.state, off: false, reason: null, layout: null, targets: [], wakeUntil, offSince: null, lockedPeriodEnd: null })
     if (wasOff) this.logger?.info("display.external_on", { manual, message: "外接屏输出已恢复" })
   }
   private async syncNow(now: Date, capturedLayout?: DisplayLayout): Promise<void> {
@@ -205,14 +207,18 @@ export class DisplayPowerManager {
     }
     const plan = this.state.schedule
     const periodEnd = latestDisplayEnd(plan, now) ?? 0
-    const checkActivity = plan.enabled && !displaySchedulePaused(plan, now) && !displayScheduleOn(plan, now) &&
-      !this.state.off && !this.state.manualOverride && (plan.activityDelayMinutes ?? 0) > 0
+    const scheduledOff = plan.enabled && !displaySchedulePaused(plan, now) && !displayScheduleOn(plan, now)
+    const lockDue = scheduledOff && plan.lockOnScheduledOff && !this.state.manualOverride?.on &&
+      this.state.lockedPeriodEnd !== periodEnd
+    const checkActivity = scheduledOff && (lockDue || !this.state.off && !this.state.manualOverride) &&
+      (plan.activityDelayMinutes ?? 0) > 0
     if (this.state.automaticOffCheck && (!checkActivity || this.state.automaticOffCheck.periodEnd !== periodEnd)) {
       await this.store({ ...this.state, automaticOffCheck: null })
     }
     if (this.state.schedule.enabled && !displaySchedulePaused(this.state.schedule, now)) {
       const wanted = this.state.manualOverride?.on ?? displayScheduleOn(this.state.schedule, now)
       if (checkActivity) {
+        if (this.state.off) await this.maintainOff()
         const pending = this.state.automaticOffCheck
         // Only check at the deadline. Input (or inactivity) between deadlines
         // cannot move the next decision forward or backward.
@@ -228,12 +234,13 @@ export class DisplayPowerManager {
           const at = +now + delay
           await this.store({ ...this.state, automaticOffCheck: { periodEnd, at } })
           this.deferredUntil = at
-          this.logger?.info("display.off_deferred", { idleSeconds: idle, delayMinutes: plan.activityDelayMinutes,
+          this.logger?.info(this.state.off ? "display.lock_deferred" : "display.off_deferred", { idleSeconds: idle, delayMinutes: plan.activityDelayMinutes,
             nextCheckAt: new Date(at).toISOString(),
-            message: `检测到电脑输入，熄屏延后 ${plan.activityDelayMinutes} 分钟，${new Date(at).toLocaleTimeString("zh-CN")} 再次检查` })
+            message: `检测到电脑输入，${this.state.off ? "锁屏" : "熄屏"}延后 ${plan.activityDelayMinutes} 分钟，${new Date(at).toLocaleTimeString("zh-CN")} 再次检查` })
           return
         }
       }
+      if (lockDue) await this.lockForPeriod(periodEnd)
       if (!wanted) await this.off(this.state.manualOverride ? "manual" : "schedule", now)
       else if (this.state.off) await this.on(false, now)
       return

@@ -24,8 +24,8 @@ namespace {
 
 constexpr uint32_t kWidth = 480;
 constexpr uint32_t kHeight = 480;
-// A 16-row SRAM strip avoids repeatedly decompressing 16-pixel glyphs
-// across eight-row clips while keeping the framebuffer itself in PSRAM.
+// Keep a full glyph row in the CPU-rendered strip. The flush callback copies
+// it into a panel framebuffer, so the strip does not need DMA-capable RAM.
 constexpr uint32_t kDrawRows = 16;
 constexpr uint32_t kBufferPixels = kWidth * kDrawRows;
 lv_disp_draw_buf_t draw_buffer;
@@ -296,9 +296,9 @@ bool initLvgl() {
     return false;
   }
   draw_pixels = static_cast<lv_color_t *>(heap_caps_malloc(
-      kBufferPixels * sizeof(lv_color_t), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+      kBufferPixels * sizeof(lv_color_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
   if (!draw_pixels) {
-    Serial.println("LCD internal draw buffer unavailable");
+    Serial.println("LCD draw buffer unavailable");
     return false;
   }
   if (!Board::attachRefreshFinishCallback(displayRefreshFinished,
@@ -316,7 +316,7 @@ bool initLvgl() {
   display_driver.render_start_cb = displayRenderStart;
   display_driver.monitor_cb = displayMonitor;
   display_driver.draw_buf = &draw_buffer;
-  // LVGL renders small logical regions in SRAM. The flush path rotates only
+  // LVGL renders small logical regions. The flush path rotates only
   // those regions into the idle physical panel buffer and owns presentation.
   lv_disp_t *display = lv_disp_drv_register(&display_driver);
   if (!display) {
