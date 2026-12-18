@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react"
 import { Battery, Bluetooth, Zap } from "lucide-react"
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
+import { Card } from "@/components/ui/card"
 import { TouchSleepCard } from "./touch-sleep-card"
 import { DisplayScheduleCard } from "./display-schedule-card"
 import type { ExternalPowerAction, ExternalPowerState, PowerData, PowerMode, DisplaySchedule } from "../../../shared/contracts"
@@ -11,10 +11,11 @@ const emptyData: PowerData = { available: false, batteryLevel: null, batteryStat
 const emptyPower: ExternalPowerState = { supported: false, off: false, externalCount: 0, internalAvailable: false, linked: false, scheduleActive: false, busy: false, error: null }
 
 function BatteryBar({ value }: { value: number | null }) {
-  return <div className="h-3 overflow-hidden rounded-full bg-zinc-800"><div className={`h-full transition-[width] duration-300 motion-reduce:transition-none ${value !== null && value <= 20 ? "bg-orange-400" : "bg-primary"}`} style={{ width: `${value ?? 0}%` }} /></div>
+  return <div className="h-1.5 overflow-hidden rounded-full bg-zinc-800"><div className={`h-full transition-[width] duration-300 motion-reduce:transition-none ${value !== null && value <= 20 ? "bg-orange-400" : "bg-primary"}`} style={{ width: `${value ?? 0}%` }} /></div>
 }
 
-export function PowerPage() {
+type Section = "display" | "touch"
+export function PowerPage({ section, onSectionChange }: { section: Section; onSectionChange(value: Section): void }) {
   const [data, setData] = useState(emptyData)
   const [external, setExternal] = useState(emptyPower)
   const [pending, setPending] = useState(false)
@@ -49,18 +50,38 @@ export function PowerPage() {
     try { setExternal(await window.azoria.power.updateSchedule(plan)); setNotice("外接屏每周计划已保存") }
     finally { controlGeneration.current++; setPending(false) }
   }
-  return <div className="mx-auto grid max-w-2xl gap-5">
-    <DisplayScheduleCard state={external} pending={pending} onControl={control} onSave={saveSchedule} onMessage={setNotice} />
-    <p role="status" aria-live="polite" className="text-sm text-zinc-300">{notice || external.error}</p>
-    <TouchSleepCard onMessage={setNotice} showRotation={false} />
-    <Card><CardHeader><CardTitle className="flex items-center gap-2"><Battery />电脑电池</CardTitle><CardDescription>读取系统数据，每 5 秒刷新。</CardDescription></CardHeader><CardContent className="space-y-4">
-      <BatteryBar value={data.batteryLevel} /><div className="flex items-center justify-between"><span className="text-sm text-zinc-400">{batteryNames[data.batteryStatus]}</span><span className="font-mono">{data.batteryLevel === null ? "--" : `${data.batteryLevel}%`}</span></div>
-      {data.error && <p role="status" className="text-sm text-zinc-500">{data.error}</p>}
-    </CardContent></Card>
-    <Card><CardHeader><CardTitle className="flex items-center gap-2"><Bluetooth />蓝牙设备电量</CardTitle></CardHeader><CardContent className="space-y-4">
-      {data.devices.map(device => <div key={device.name} className="space-y-2"><div className="flex justify-between gap-4 text-sm"><span>{device.name}</span><span className="text-zinc-400">{device.level === null ? "未提供电量" : `${device.level}%`}</span></div><BatteryBar value={device.level} /></div>)}
-      {!data.devices.length && <p className="text-sm text-zinc-500">{data.available ? "暂无提供电量的已连接蓝牙设备" : "正在读取系统电源数据"}</p>}
-    </CardContent></Card>
-    <Card><CardHeader><CardTitle className="flex items-center gap-2"><Zap />电源模式</CardTitle></CardHeader><CardContent className="text-sm text-zinc-300">{modeNames[data.mode]}</CardContent></Card>
-  </div>
+  return <>
+    <header className="page-heading">
+      <h1>电源管理</h1>
+      <div className="section-switch" role="group" aria-label="选择电源设置">
+        <button aria-pressed={section === "display"} onClick={() => onSectionChange("display")}>外接屏</button>
+        <button aria-pressed={section === "touch"} onClick={() => onSectionChange("touch")}>Touch 背光</button>
+      </div>
+    </header>
+    <Card className="metric-strip power-summary">
+      <div>
+        <span><Battery />电脑电池</span>
+        <div className="flex justify-between gap-2"><span>{batteryNames[data.batteryStatus]}</span>
+          {data.batteryLevel !== null && <strong>{data.batteryLevel}%</strong>}</div>
+        {data.batteryLevel !== null && <BatteryBar value={data.batteryLevel} />}
+        {data.error && <p role="status" className="text-xs text-zinc-400">{data.error}</p>}
+      </div>
+      <div>
+        <span><Bluetooth />蓝牙设备</span>
+        {data.devices.map(device => <div key={device.name} className="space-y-2">
+          <div className="flex justify-between gap-3"><span>{device.name}</span><strong>{device.level === null ? "未提供电量" : `${device.level}%`}</strong></div>
+          {device.level !== null && <BatteryBar value={device.level} />}
+        </div>)}
+        {!data.devices.length && <p>{data.available ? "暂无电量信息" : "未获取设备信息"}</p>}
+      </div>
+      <div><span><Zap />电源模式</span><p>{modeNames[data.mode]}</p></div>
+    </Card>
+    {(notice || external.error) && <p role="status" className="text-sm text-zinc-300">{notice || external.error}</p>}
+    <div hidden={section !== "display"}>
+      <DisplayScheduleCard state={external} pending={pending} onControl={control} onSave={saveSchedule} onMessage={setNotice} />
+    </div>
+    <div hidden={section !== "touch"}>
+      <TouchSleepCard onMessage={setNotice} />
+    </div>
+  </>
 }

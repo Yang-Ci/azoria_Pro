@@ -1,18 +1,32 @@
-import { useEffect, useState } from "react"
+import { useEffect, useId, useState } from "react"
 import { ArrowDown, ArrowUp, Cpu, MemoryStick } from "lucide-react"
 import type { ComputerSnapshot } from "../../../shared/contracts"
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
+import { Card, CardTitle } from "@/components/ui/card"
 
 function rate(value: number | null): string { return value === null ? "--" : value >= 1048576 ? `${(value / 1048576).toFixed(1)} MB/s` : `${(value / 1024).toFixed(1)} KB/s` }
-function Trend({ values, maximum, label, color }: { values: Array<number | null>; maximum: number; label: string; color: string }) {
-  let connected = false
-  const commands = values.map((value, index) => {
-    if (value === null) { connected = false; return "" }
-    const command = `${connected ? "L" : "M"}${values.length < 2 ? 0 : index / (values.length - 1) * 300},${54 - Math.min(1, value / Math.max(1, maximum)) * 50}`
-    connected = true
-    return command
-  }).join(" ")
-  return <svg viewBox="0 0 300 56" className="mt-4 w-full" role="img" aria-label={label}><path d="M0,54 H300" stroke="currentColor" className="text-border" /><path d={commands} fill="none" stroke={color} strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" /></svg>
+function Trend({ values, maximum, label }: { values: Array<number | null>; maximum: number; label: string }) {
+  const id = useId()
+  const segments: { x: number; y: number }[][] = []
+  values.forEach((value, index) => {
+    if (value === null) return
+    if (!index || values[index - 1] === null) segments.push([])
+    segments.at(-1)!.push({ x: 500 * index / Math.max(1, values.length - 1), y: 96 - 90 * Math.min(1, value / maximum) })
+  })
+  return <svg viewBox="0 0 500 100" preserveAspectRatio="none" className="metric-trend" role="img" aria-label={label}>
+    <defs><linearGradient id={id} x2="0" y2="1">
+      <stop stopColor="#dadadb" stopOpacity=".26" /><stop offset="1" stopColor="#dadadb" stopOpacity=".01" />
+    </linearGradient></defs>
+    <path d="M0 6H500 M0 51H500 M0 96H500" stroke="#ffffff19" strokeDasharray="4 5" />
+    {segments.map(points => {
+      const path = points.map(p => `${p.x},${p.y}`).join(" ")
+      const end = points.at(-1)!
+      return <g key={end.x}>
+        <polygon points={`${points[0]!.x},96 ${path} ${end.x},96`} fill={`url(#${id})`} />
+        <polyline points={path} fill="none" stroke="#dadadb" strokeWidth="2" vectorEffect="non-scaling-stroke" strokeLinejoin="round" />
+        <circle cx={end.x} cy={end.y} r="3" fill="#fff" />
+      </g>
+    })}
+  </svg>
 }
 export function ComputerStatusCard() {
   const [snapshot, setSnapshot] = useState<ComputerSnapshot | null>(null)
@@ -27,10 +41,26 @@ export function ComputerStatusCard() {
   const history = ready ? snapshot.history : []
   const networkReady = ready && snapshot.networkAvailable
   const items = [
-    { title: "CPU", icon: <Cpu />, value: ready && snapshot.cpuPercent !== null ? `${snapshot.cpuPercent.toFixed(1)}%` : "--", detail: "全部核心平均使用率", values: history.map(item => item.cpuPercent), maximum: 100, color: "#20dfe5" },
-    { title: "内存", icon: <MemoryStick />, value: ready ? `${snapshot.memoryPercent.toFixed(1)}%` : "--", detail: ready ? `${(snapshot.memoryUsedBytes / 1073741824).toFixed(1)} / ${(snapshot.memoryTotalBytes / 1073741824).toFixed(1)} GB` : "等待采样", values: history.map(item => item.memoryPercent), maximum: 100, color: "#b69af1" },
-    { title: "下载", icon: <ArrowDown />, value: rate(networkReady ? snapshot.networkRxBps : null), detail: "活动网卡接收速度合计", values: history.map(item => item.networkRxBps), maximum: Math.max(1024, ...history.map(item => item.networkRxBps ?? 0)), color: "#69a7ff" },
-    { title: "上传", icon: <ArrowUp />, value: rate(networkReady ? snapshot.networkTxBps : null), detail: "活动网卡发送速度合计", values: history.map(item => item.networkTxBps), maximum: Math.max(1024, ...history.map(item => item.networkTxBps ?? 0)), color: "#ffc166" },
+    { title: "CPU", icon: <Cpu />, value: ready && snapshot.cpuPercent !== null ? `${snapshot.cpuPercent.toFixed(1)}%` : "--", detail: "全部核心平均使用率", values: history.map(item => item.cpuPercent), maximum: 100 },
+    { title: "内存", icon: <MemoryStick />, value: ready ? `${snapshot.memoryPercent.toFixed(1)}%` : "--", detail: ready ? `${(snapshot.memoryUsedBytes / 1073741824).toFixed(1)} / ${(snapshot.memoryTotalBytes / 1073741824).toFixed(1)} GB` : "等待采样", values: history.map(item => item.memoryPercent), maximum: 100 },
+    { title: "下载", icon: <ArrowDown />, value: rate(networkReady ? snapshot.networkRxBps : null), detail: "活动网卡接收合计", values: history.map(item => item.networkRxBps), maximum: Math.max(1024, ...history.map(item => item.networkRxBps ?? 0)) },
+    { title: "上传", icon: <ArrowUp />, value: rate(networkReady ? snapshot.networkTxBps : null), detail: "活动网卡发送合计", values: history.map(item => item.networkTxBps), maximum: Math.max(1024, ...history.map(item => item.networkTxBps ?? 0)) },
   ]
-  return <Card><CardHeader><CardTitle>电脑状态</CardTitle><CardDescription>每 2 秒更新 · 最近一分钟趋势 · Touch 首页点击 PC Status 查看。</CardDescription></CardHeader><CardContent className="space-y-4"><div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">{items.map(item => <div key={item.title} className="rounded-xl border border-border p-4"><div className="flex items-center gap-2 text-sm text-muted-foreground">{item.icon}{item.title}</div><p className="mt-3 font-mono text-2xl tabular-nums">{item.value}</p><p className="mt-1 text-xs text-muted-foreground">{item.detail}</p><Trend values={item.values} maximum={item.maximum} label={`${item.title}近一分钟趋势`} color={item.color} /></div>)}</div>{error ? <p role="status" className="text-sm text-red-400">{error}</p> : null}<p className="text-xs text-muted-foreground">电脑端在后台运行时继续采样。网卡重新连接或电脑唤醒后会重新建立速度基准。</p></CardContent></Card>
+  return <>
+    <header className="page-heading">
+      <h1>电脑状态</h1>
+      <span role="status">{error ?? (ready ? "最近 1 分钟 · 每 2 秒更新" : "等待采样…")}</span>
+    </header>
+    <div className="panel-pair">
+      {items.map(item => {
+        const [value, unit] = item.value.replace("%", " %").split(" ")
+        return <Card key={item.title} className="computer-metric">
+          <CardTitle>{item.icon}{item.title}<span>{item.detail}</span></CardTitle>
+          <strong>{value}<small>{unit}</small></strong>
+          <Trend values={item.values} maximum={item.maximum} label={item.title + "近一分钟趋势"} />
+        </Card>
+      })}
+    </div>
+    {!networkReady && ready && <p role="status" className="page-note">正在等待网卡数据，重新连接或唤醒后会重新采样。</p>}
+  </>
 }

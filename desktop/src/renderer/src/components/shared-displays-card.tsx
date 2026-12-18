@@ -1,3 +1,4 @@
+import { MonitorCheck } from "lucide-react"
 import { useEffect, useState } from "react"
 import type { MonitorDisplaySummary, SharedDisplaySettings, SharedDisplaySnapshot } from "../../../shared/contracts"
 import { Button } from "@/components/ui/button"
@@ -39,15 +40,17 @@ export function SharedDisplaysCard() {
   const rows = [...displays, ...(draft?.displays ?? []).filter(item => !displays.some(display => display.id === item.displayId))
     .map(item => ({ id: item.displayId, name: `未连接显示器 · ${item.displayId}`, index: 0 }))]
   const dirty = draft && state && JSON.stringify(draft) !== JSON.stringify({ enabled: state.enabled, displays: state.displays })
-  return <Card><CardHeader><CardTitle>共享显示器自动交接</CardTitle><CardDescription>切到其他电脑时，将共享屏从本机桌面暂时移除，让窗口留在可见屏幕；切回来后恢复。</CardDescription></CardHeader>
+  return <Card><CardHeader><CardTitle><MonitorCheck />共享显示器自动交接</CardTitle><CardDescription>切到其他电脑时暂时移除共享屏，切回时恢复，避免窗口留在不可见的屏幕上。</CardDescription></CardHeader>
     <CardContent className="space-y-4">
       {!state && !error && <p role="status" className="text-sm text-muted-foreground">正在读取设置…</p>}
       {state && !state.supported && <p role="status" className="text-sm text-muted-foreground">目前支持 Ubuntu / GNOME。每台参与交接的电脑需要启用此功能。</p>}
-      {draft && <>
+      {draft && (state?.supported || !!state?.suspendedDisplayIds.length) && <>
         <div className="flex items-center justify-between gap-4"><Label htmlFor="shared-displays-enabled">启用自动交接</Label>
           <Switch id="shared-displays-enabled" checked={draft.enabled} disabled={busy || !state?.supported} onCheckedChange={enabled => setDraft({ ...draft, enabled })} /></div>
-        <p role="status" className="text-xs text-muted-foreground">{dirty ? "修改尚未保存。" : ""}{state?.enabled ? "自动交接已启用。" : "自动交接当前关闭，需开启开关并保存后生效。"}</p>
-        <p className="text-xs leading-5 text-muted-foreground">勾选共享屏，输入口保持“自动识别”。保存后，将 YangCi 窗口移到正在显示本机画面的共享屏上，点击一次即可记住输入口；重新接线后再次点击即可更新。每台参与交接的 Ubuntu / GNOME 电脑需要分别启用，Touch 跟随模式下也可使用。</p>
+        {dirty && <p role="status" className="text-xs text-amber-300">修改尚未保存</p>}
+        {state?.supported && <details className="text-xs leading-5 text-muted-foreground"><summary>如何设置共享屏与输入口</summary>
+          <p>每台电脑分别启用交接。勾选共享屏，保留“自动识别”并保存。把 YangCi 移到正显示本机画面的共享屏上，点击窗口记住输入口。重新接线后再点一次即可更新。</p>
+        </details>}
         {!rows.length && <p className="text-sm text-muted-foreground">未检测到可交接的外接显示器。</p>}
         {rows.map(display => {
           const mapping = draft.displays.find(item => item.displayId === display.id)

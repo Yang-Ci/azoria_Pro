@@ -5,6 +5,7 @@ import { MiniPlayer } from "./mini-player"
 import { Island } from "./island"
 import "./index.css"
 import "./desktop.css"
+import "./workspace.css"
 import "./island.css"
 
 const mini = location.hash === "#mini-player"

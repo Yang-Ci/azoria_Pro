@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from "react"
-import { Activity, AudioLines, Battery, Bluetooth, Cable, Check, Copy, Minus, Square, X, CodeXml, Cpu, FileUp, Monitor, Radio, RefreshCw, Router, Settings, ShieldCheck, SlidersHorizontal, Sun, Tablet, Volume2, VolumeX, Zap } from "lucide-react"
+import { Activity, AudioLines, Battery, Bluetooth, Cable, Check, Copy, Minus, Square, X, CodeXml, Cpu, FileUp, Monitor, Radio, RefreshCw, Router, Settings, SlidersHorizontal, Sun, Tablet, Volume2, VolumeX, Zap } from "lucide-react"
 import type { ControlName, ControlTarget, DiagnosticsReport, FirmwareImage, LanDevice, MonitorConnectionInfo, MonitorDisplaySummary, MonitorInputTarget, MonitorStatus, MonitorSystem, MonitorTransport, UsbDevice } from "../../shared/contracts"
 import { connectBle } from "./ble"
 import { verifiedTouch } from "./wifi-provisioning"
@@ -95,6 +95,8 @@ export default function App() {
     return () => window.removeEventListener("pointerdown", observe)
   }, [])
   const [tab, setTab] = useState("control")
+  useEffect(() => { window.scrollTo(0, 0) }, [tab])
+  const [powerSection, setPowerSection] = useState<"display" | "touch">("display")
   const { frameless, windowAction } = window.azoria.desktop
   const [maximized, setMaximized] = useState(false)
   useEffect(() => {
@@ -371,8 +373,8 @@ export default function App() {
         )}
         <TabsTrigger value="settings" aria-label="设置" title="设置" className="header-tool settings-tool"><Settings size={18} /></TabsTrigger>
       </TabsList>
-      <Button variant="ghost" size="icon" className="header-tool refresh-tool" aria-label="刷新显示器" title="刷新显示器"
-        disabled={refreshing || locked} onClick={() => void reload()}><RefreshCw className={refreshing ? "animate-spin" : ""} /></Button>
+      {tab === "control" && <Button variant="ghost" size="icon" className="header-tool refresh-tool" aria-label="刷新显示器" title="刷新显示器"
+        disabled={refreshing || locked} onClick={() => void reload()}><RefreshCw className={refreshing ? "animate-spin" : ""} /></Button>}
       {frameless && <div className="window-buttons no-drag" role="group" aria-label="窗口控制">
         <button type="button" aria-label="最小化" title="最小化" onClick={() => windowAction("minimize")}><Minus size={16} /></button>
         <button type="button" aria-label={maximized ? "还原窗口" : "最大化"} title={maximized ? "还原窗口" : "最大化"}
@@ -418,123 +420,136 @@ export default function App() {
         <BrightnessLinkCard displays={displays} onMessage={setMessage} onChanged={() => void refreshSnapshot()} />
       </TabsContent>
 
-       <TabsContent value="computer"><ComputerStatusCard /></TabsContent>
-       <TabsContent value="settings" className="space-y-5">
-         <DesktopSettingsCard onMessage={setMessage} />
-         <Card className="flex items-center justify-between p-6">
+       <TabsContent value="computer" className="workspace computer-page"><ComputerStatusCard /></TabsContent>
+       <TabsContent value="settings" className="workspace settings-page">
+         <header className="page-heading"><h1>桌面设置</h1><div className="flex items-center gap-3">
            <Label htmlFor="developer-mode">开发者模式</Label>
            <Switch id="developer-mode" checked={developerMode} onCheckedChange={setDeveloperMode} />
-         </Card>
+         </div></header>
+         <DesktopSettingsCard onMessage={setMessage} />
        </TabsContent>
 
-        <TabsContent value="power">
-          <PowerPage />
+        <TabsContent value="power" className="workspace power-page">
+          <PowerPage section={powerSection} onSectionChange={setPowerSection} />
         </TabsContent>
 
         <TabsContent value="music" className="grid gap-5">
           <MusicLyricsCard />
         </TabsContent>
 
-        <TabsContent value="usage">
+        <TabsContent value="usage" className="workspace usage-page">
           <CodexUsagePage />
         </TabsContent>
 
-        <TabsContent value="touch" className="grid gap-5 lg:grid-cols-2">
-          <Card className="lg:col-span-2"><CardHeader><CardTitle>Touch 跟随模式</CardTitle><CardDescription>多台电脑使用 YangCi 时，在只需要岛仔的电脑上开启。开启后本机不连接或控制 Touch，岛仔和本机显示器功能仍可使用。设置只保存在这台电脑，切换后 YangCi 会自动重启。</CardDescription></CardHeader><CardContent><div className="flex items-center justify-between gap-4"><Label htmlFor="touch-follow-mode">{touchFollowMode ? "跟随模式已开启" : "跟随模式"}</Label><Switch id="touch-follow-mode" checked={touchFollowMode === true} disabled={touchFollowMode === null || changingTouchMode} onCheckedChange={value => void changeTouchMode(value)} /></div></CardContent></Card>
+        <TabsContent value="touch" className="workspace touch-page">
+          <header className="page-heading">
+            <h1>AZORIA Touch</h1>
+            <div className="flex items-center gap-3">
+              <Label htmlFor="touch-follow-mode">跟随模式</Label>
+              <Switch id="touch-follow-mode" checked={touchFollowMode === true} disabled={touchFollowMode === null || changingTouchMode} onCheckedChange={value => void changeTouchMode(value)} />
+            </div>
+          </header>
+          <p className="page-note">开启跟随模式后，本机不再连接 Touch，仍可使用信息岛和显示器控制。切换模式会重启 YangCi。</p>
           {touchFollowMode === false && <>
-          <Card><CardHeader><CardTitle>AZORIA Touch</CardTitle></CardHeader><CardContent className="space-y-4">
-            {usb.filter(device => device.verified).length > 1 && <Select value={touch?.path} disabled={usbLocked}
-              onValueChange={path => { wifi.resetConfirmation(); setSelectedUsb(path); setVerifiedChip("") }}>
-              <SelectTrigger aria-label="选择要配置的 Touch"><SelectValue /></SelectTrigger>
-              <SelectContent>{usb.filter(device => device.verified).map(device =>
-                <SelectItem key={device.path} value={device.path}>{device.name}</SelectItem>)}</SelectContent>
-            </Select>}
-            {lanDevices.length ? <div className="space-y-2">{lanDevices.map((device) => <div key={device.id} className="rounded-lg border border-white/10 bg-black p-5"><div className="flex items-center justify-between"><p className="font-medium">{device.name}</p><Badge variant="outline" className="border-white/10"><Check />已连接</Badge></div></div>)}</div> : touch ? <div className="rounded-lg border border-white/10 bg-black p-5"><div className="flex items-center justify-between"><div><p className="font-medium">{touch.name}</p><p className="mt-1 text-sm text-zinc-500">USB 已连接{bleName ? " · 蓝牙已连接" : ""}</p></div><Badge variant="outline" className="border-white/10"><Check />已识别</Badge></div></div> : bleName ? <div className="rounded-lg border border-white/10 bg-black p-5"><div className="flex items-center justify-between"><div><p className="font-medium">{bleName}</p><p className="mt-1 text-sm text-zinc-500">蓝牙已连接</p></div><Badge variant="outline" className="border-white/10"><Bluetooth />已识别</Badge></div></div> : <div className="rounded-lg border border-dashed border-white/10 p-8 text-center text-sm text-zinc-500">未发现 AZORIA Touch</div>}<div className="grid grid-cols-2 gap-2"><Button variant="outline" disabled={usbLocked} onClick={() => void detectUsb()}><RefreshCw />{usbDetecting ? "正在检测…" : "重新检测 USB"}</Button>{touch && !blePrepared && <Button variant="outline" disabled={usbLocked} onClick={prepareBluetooth}><Cable />准备蓝牙</Button>}<Button variant="outline" disabled={bleConnecting} onClick={connectBluetooth}><Bluetooth />{bleName ? "蓝牙已连接" : bleConnecting ? "正在连接" : "连接蓝牙"}</Button></div></CardContent></Card>
-          <Card>
-            <CardHeader>
-              <CardTitle className="flex items-center gap-2"><Router />Wi‑Fi 配置</CardTitle>
-              <CardDescription>小屏连接 2.4 GHz Wi‑Fi，电脑可用网线，两者需在同一局域网。</CardDescription>
-            </CardHeader>
-            <CardContent className="space-y-3">
-              {!touch && !usbDetecting && !wifi.searching && <p className="text-sm text-zinc-500">请连接 USB 数据线并点击“重新检测 USB”进行配网。</p>}
-              <Button variant="outline" className="w-full" disabled={!touch || usbLocked || wifi.searching} onClick={() => void wifi.scan()}>
-                {wifi.operation === "scan" ? "正在扫描…" : "扫描 2.4 GHz 网络"}
-              </Button>
-              <Select value={wifi.networks.some(network => network.ssid === wifi.ssid) ? wifi.ssid : ""}
-                disabled={usbLocked || !wifi.networks.length} onValueChange={wifi.changeSsid}>
-                <SelectTrigger aria-label="选择扫描到的 Wi‑Fi"><SelectValue placeholder="选择扫描到的 Wi‑Fi" /></SelectTrigger>
-                <SelectContent className="wifi-network-list" collisionPadding={12}>{wifi.networks.map(network =>
-                  <SelectItem key={network.ssid} value={network.ssid}>{network.secure ? "加密 · " : "开放 · "}{network.ssid} · {network.rssi} dBm</SelectItem>)}</SelectContent>
-              </Select>
-              <input className="h-10 w-full rounded-md border border-white/10 bg-black px-3 text-sm outline-none focus:border-white/30"
-                disabled={usbLocked} value={wifi.ssid} onChange={event => wifi.changeSsid(event.target.value)} placeholder="Wi‑Fi 名称（也可手动输入）" aria-label="Wi‑Fi 名称" />
-              <input className="h-10 w-full rounded-md border border-white/10 bg-black px-3 text-sm outline-none focus:border-white/30"
-                disabled={usbLocked || wifi.secure === false} type="password" autoComplete="new-password" value={wifi.password}
-                onChange={event => wifi.changePassword(event.target.value)} placeholder={wifi.secure === false ? "开放网络，无需密码" : "Wi‑Fi 密码"} aria-label="Wi‑Fi 密码" />
-              <Button className="w-full" disabled={usbLocked || !wifi.canSave} onClick={() => void wifi.save()}>
-                {wifi.operation === "save" ? "正在连接…" : wifi.searching ? "等待小屏上线…" : "保存并连接"}
-              </Button>
-              {wifi.message && <p role="status" className="text-sm text-zinc-400">{wifi.message}</p>}
-            </CardContent>
-          </Card>
-          <div className="lg:col-span-2"><TouchSleepCard onMessage={setMessage} /></div>
-          <div className="lg:col-span-2"><WallpaperCard devices={lanDevices} onMessage={setMessage} /></div>
+            <div className="panel-pair">
+              <Card><CardHeader><CardTitle><Tablet />设备连接</CardTitle></CardHeader><CardContent className="space-y-4">
+                {usb.filter(device => device.verified).length > 1 && <Select value={touch?.path} disabled={usbLocked}
+                  onValueChange={path => { wifi.resetConfirmation(); setSelectedUsb(path); setVerifiedChip("") }}>
+                  <SelectTrigger aria-label="选择要配置的 Touch"><SelectValue /></SelectTrigger>
+                  <SelectContent>{usb.filter(device => device.verified).map(device =>
+                    <SelectItem key={device.path} value={device.path}>{device.name}</SelectItem>)}</SelectContent>
+                </Select>}
+                {lanDevices.length ? <div className="space-y-2">{lanDevices.map((device) => <div key={device.id} className="device-item"><div className="flex items-center justify-between"><p className="font-medium">{device.name}</p><Badge variant="outline" className="border-white/10"><Check />已连接</Badge></div></div>)}</div> : touch ? <div className="device-item"><div className="flex items-center justify-between"><div><p className="font-medium">{touch.name}</p><p className="mt-1 text-sm text-zinc-500">USB 已连接{bleName ? " · 蓝牙已连接" : ""}</p></div><Badge variant="outline" className="border-white/10"><Check />已识别</Badge></div></div> : bleName ? <div className="device-item"><div className="flex items-center justify-between"><div><p className="font-medium">{bleName}</p><p className="mt-1 text-sm text-zinc-500">蓝牙已连接</p></div><Badge variant="outline" className="border-white/10"><Bluetooth />已识别</Badge></div></div> : <div className="rounded-lg border border-dashed border-white/10 p-8 text-center text-sm text-zinc-500">未发现 AZORIA Touch</div>}
+                <div className="flex flex-wrap gap-2"><Button variant="outline" disabled={usbLocked} onClick={() => void detectUsb()}><RefreshCw />{usbDetecting ? "正在检测…" : "重新检测 USB"}</Button>{touch && !blePrepared && <Button variant="outline" disabled={usbLocked} onClick={prepareBluetooth}><Cable />准备蓝牙</Button>}<Button variant="outline" disabled={bleConnecting} onClick={connectBluetooth}><Bluetooth />{bleName ? "蓝牙已连接" : bleConnecting ? "正在连接" : "连接蓝牙"}</Button></div>
+                <TouchSleepCard onMessage={setMessage} onEditSleep={() => { setPowerSection("touch"); setTab("power") }} />
+              </CardContent></Card>
+              <Card>
+                <CardHeader>
+                  <CardTitle className="flex items-center gap-2"><Router />Wi‑Fi 配置</CardTitle>
+                  <CardDescription>小屏连接 2.4 GHz Wi‑Fi，电脑可用网线，两者需在同一局域网。</CardDescription>
+                </CardHeader>
+                <CardContent className="space-y-3">
+                  {!touch && !usbDetecting && !wifi.searching && <p className="text-sm text-zinc-500">请连接 USB 数据线并点击“重新检测 USB”进行配网。</p>}
+                  <Button variant="outline" className="w-full" disabled={!touch || usbLocked || wifi.searching} onClick={() => void wifi.scan()}>
+                    {wifi.operation === "scan" ? "正在扫描…" : "扫描 2.4 GHz 网络"}
+                  </Button>
+                  <Select value={wifi.networks.some(network => network.ssid === wifi.ssid) ? wifi.ssid : ""}
+                    disabled={usbLocked || !wifi.networks.length} onValueChange={wifi.changeSsid}>
+                    <SelectTrigger aria-label="选择扫描到的 Wi‑Fi"><SelectValue placeholder="选择扫描到的 Wi‑Fi" /></SelectTrigger>
+                    <SelectContent className="wifi-network-list" collisionPadding={12}>{wifi.networks.map(network =>
+                      <SelectItem key={network.ssid} value={network.ssid}>{network.secure ? "加密 · " : "开放 · "}{network.ssid} · {network.rssi} dBm</SelectItem>)}</SelectContent>
+                  </Select>
+                  <input className="h-10 w-full rounded-md border border-white/10 bg-black px-3 text-sm outline-none focus:border-white/30"
+                    disabled={usbLocked} value={wifi.ssid} onChange={event => wifi.changeSsid(event.target.value)} placeholder="Wi‑Fi 名称（也可手动输入）" aria-label="Wi‑Fi 名称" />
+                  <input className="h-10 w-full rounded-md border border-white/10 bg-black px-3 text-sm outline-none focus:border-white/30"
+                    disabled={usbLocked || wifi.secure === false} type="password" autoComplete="new-password" value={wifi.password}
+                    onChange={event => wifi.changePassword(event.target.value)} placeholder={wifi.secure === false ? "开放网络，无需密码" : "Wi‑Fi 密码"} aria-label="Wi‑Fi 密码" />
+                  <Button className="w-full" disabled={usbLocked || !wifi.canSave} onClick={() => void wifi.save()}>
+                    {wifi.operation === "save" ? "正在连接…" : wifi.searching ? "等待小屏上线…" : "保存并连接"}
+                  </Button>
+                  {wifi.message && <p role="status" className="text-sm text-zinc-400">{wifi.message}</p>}
+                </CardContent>
+              </Card>
+            </div>
+            <WallpaperCard devices={lanDevices} onMessage={setMessage} />
           </>}
         </TabsContent>
 
-        <TabsContent value="diagnostics" className="grid gap-5 lg:grid-cols-2">
-          <Card>
-            <CardHeader>
-              <CardTitle className="flex items-center gap-2"><Activity />控制健康</CardTitle>
-              <CardDescription>最近 {diagnostics?.summary.recordCount ?? 0} 条事件</CardDescription>
-            </CardHeader>
-            <CardContent className="space-y-5">
-              <div className="grid grid-cols-2 gap-x-8 gap-y-4 text-sm">
-                <div className="flex justify-between"><span className="text-zinc-400">成功率</span><span className="font-mono tabular-nums">{metricValue(diagnostics?.summary.control.successRate, "%")}</span></div>
-                <div className="flex justify-between"><span className="text-zinc-400">请求数</span><span className="font-mono tabular-nums">{diagnostics?.summary.control.requests ?? 0}</span></div>
-                <div className="flex justify-between"><span className="text-zinc-400">平均耗时</span><span className="font-mono tabular-nums">{durationValue(diagnostics?.summary.control.averageDurationMs)}</span></div>
-                <div className="flex justify-between"><span className="text-zinc-400">P95 耗时</span><span className="font-mono tabular-nums">{durationValue(diagnostics?.summary.control.p95DurationMs)}</span></div>
-                <div className="flex justify-between"><span className="text-zinc-400">路径耗时</span><span className="font-mono tabular-nums">{durationValue(diagnostics?.summary.control.averageRouteDurationMs)}</span></div>
-                <div className="flex justify-between"><span className="text-zinc-400">预览复用</span><span className="font-mono tabular-nums">{diagnostics?.summary.control.reusedPreviews ?? 0}</span></div>
-                <div className="flex justify-between"><span className="text-zinc-400">路径失败</span><span className="font-mono tabular-nums">{diagnostics?.summary.control.routeFailures ?? 0}</span></div>
-                <div className="flex justify-between"><span className="text-zinc-400">回读不一致</span><span className="font-mono tabular-nums">{diagnostics?.summary.control.readbackMismatches ?? 0}</span></div>
-              </div>
-              <Separator />
-              <div className="space-y-3 text-sm">
-                <div className="flex justify-between"><span className="text-zinc-400">配置档</span><span>{diagnostics?.connection.profileName ?? "--"}</span></div>
-                <div className="flex justify-between"><span className="text-zinc-400">控制路径</span><span>{diagnostics ? transportLabel(diagnostics.connection.transport, displays.find((display) => display.id === diagnostics.connection.displayId)?.system) : "--"}</span></div>
-                <div className="flex justify-between"><span className="text-zinc-400">平台</span><span>{diagnostics?.system.platform ?? "--"}</span></div>
-                <div className="flex justify-between"><span className="text-zinc-400">Electron</span><span>{diagnostics?.system.electronVersion ?? "--"}</span></div>
-              </div>
-            </CardContent>
+        <TabsContent value="diagnostics" className="workspace diagnostics-page">
+          <header className="page-heading">
+            <h1>控制诊断</h1><span>最近 {diagnostics?.summary.recordCount ?? 0} 条事件</span>
+          </header>
+          <Card className="metric-strip">
+            <div className="flex justify-between"><span className="text-zinc-400">成功率</span><span className="font-mono tabular-nums">{metricValue(diagnostics?.summary.control.successRate, "%")}</span></div>
+            <div className="flex justify-between"><span className="text-zinc-400">请求数</span><span className="font-mono tabular-nums">{diagnostics?.summary.control.requests ?? 0}</span></div>
+            <div className="flex justify-between"><span className="text-zinc-400">平均耗时</span><span className="font-mono tabular-nums">{durationValue(diagnostics?.summary.control.averageDurationMs)}</span></div>
+            <div className="flex justify-between"><span className="text-zinc-400">P95 耗时</span><span className="font-mono tabular-nums">{durationValue(diagnostics?.summary.control.p95DurationMs)}</span></div>
           </Card>
-          <Card>
-            <CardHeader>
-              <CardTitle className="flex items-center gap-2"><Radio />最近事件</CardTitle>
-              <CardDescription>自动刷新</CardDescription>
-            </CardHeader>
-            <CardContent className="space-y-3">
-              {(diagnostics?.records ?? []).slice(-8).reverse().map((record) => (
-                <div key={`${record.timestamp}-${record.event}`} className="space-y-1 border-b border-white/5 pb-2 text-sm last:border-0">
-                  <div className="flex items-center justify-between gap-3">
-                    <span className="font-mono text-xs text-zinc-500">{new Date(record.timestamp).toLocaleTimeString()}</span>
-                    <Badge variant={record.level === "error" ? "destructive" : "outline"} className={record.level === "error" ? "" : "border-white/10"}>{record.level}</Badge>
-                  </div>
-                  <div className="flex items-center justify-between gap-3">
-                    <span className="font-medium">{record.event}</span>
-                    <span className="font-mono text-xs text-zinc-500">{record.control ?? "--"}</span>
-                  </div>
-                  {record.message && <p className="text-xs text-zinc-500">{record.message}</p>}
+          <div className="panel-pair diagnostic-panels">
+            <Card>
+              <CardHeader><CardTitle><Activity />控制详情</CardTitle></CardHeader>
+              <CardContent className="space-y-4">
+                <div className="space-y-3 text-sm">
+                  <div className="flex justify-between"><span className="text-zinc-400">路径耗时</span><span className="font-mono tabular-nums">{durationValue(diagnostics?.summary.control.averageRouteDurationMs)}</span></div>
+                  <div className="flex justify-between"><span className="text-zinc-400">预览复用</span><span className="font-mono tabular-nums">{diagnostics?.summary.control.reusedPreviews ?? 0}</span></div>
+                  <div className="flex justify-between"><span className="text-zinc-400">路径失败</span><span className="font-mono tabular-nums">{diagnostics?.summary.control.routeFailures ?? 0}</span></div>
+                  <div className="flex justify-between"><span className="text-zinc-400">回读不一致</span><span className="font-mono tabular-nums">{diagnostics?.summary.control.readbackMismatches ?? 0}</span></div>
                 </div>
-              ))}
-              {!diagnostics?.records.length && <p className="text-sm text-zinc-500">暂无事件</p>}
-            </CardContent>
-          </Card>
+                <Separator />
+                <div className="space-y-3 text-sm">
+                  <div className="flex justify-between"><span className="text-zinc-400">配置档</span><span>{diagnostics?.connection.profileName ?? "--"}</span></div>
+                  <div className="flex justify-between"><span className="text-zinc-400">控制路径</span><span>{diagnostics ? transportLabel(diagnostics.connection.transport, displays.find((display) => display.id === diagnostics.connection.displayId)?.system) : "--"}</span></div>
+                  <div className="flex justify-between"><span className="text-zinc-400">平台</span><span>{diagnostics?.system.platform ?? "--"}</span></div>
+                  <div className="flex justify-between"><span className="text-zinc-400">Electron</span><span>{diagnostics?.system.electronVersion ?? "--"}</span></div>
+                </div>
+              </CardContent>
+            </Card>
+            <Card>
+              <CardHeader>
+                <CardTitle><Radio />最近事件</CardTitle>
+              </CardHeader>
+              <CardContent className="space-y-3">
+                {(diagnostics?.records ?? []).slice(-8).reverse().map((record) => (
+                  <div key={`${record.timestamp}-${record.event}`} className="event-row">
+                    <time>{new Date(record.timestamp).toLocaleTimeString("zh-CN", { hour12: false })}</time>
+                    <Badge variant={record.level === "error" ? "destructive" : "outline"}>{record.level}</Badge>
+                    <div><span>{record.event}</span>
+                      {record.message && <p className="text-xs text-zinc-400">{record.message}</p>}
+                    </div>
+                    <span className="text-xs text-zinc-400">{record.control}</span>
+                  </div>
+                ))}
+                {!diagnostics?.records.length && <p className="text-sm text-zinc-500">暂无事件</p>}
+              </CardContent>
+            </Card>
+          </div>
         </TabsContent>
 
-        {developerMode && <TabsContent value="developer" className="grid gap-5 lg:grid-cols-2">
-          <Card><CardHeader><CardTitle className="flex items-center gap-2"><Cable />固件刷写</CardTitle></CardHeader><CardContent className="space-y-4">{usb.length > 1 && <Select value={selectedUsb} disabled={usbLocked} onValueChange={(value) => { setSelectedUsb(value); setVerifiedChip("") }}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent>{usb.map((device) => <SelectItem key={device.path} value={device.path}>{device.name}</SelectItem>)}</SelectContent></Select>}{selectedDevice ? <div className="rounded-lg border border-white/10 bg-black p-4 text-sm text-zinc-400"><div className="flex items-center justify-between gap-3"><p className="text-white">{selectedDevice.name}</p><Badge variant="outline" className="border-white/10">{verifiedChip || (selectedDevice.verified ? "USB 身份已验证" : "ESP32-S3 候选设备")}</Badge></div><p className="mt-2 font-mono text-xs">{selectedDevice.path}</p></div> : <div className="rounded-lg border border-dashed border-white/10 p-8 text-center text-sm text-zinc-500">没有可刷写的 AZORIA Touch</div>}<Button variant="outline" className="w-full" onClick={selectFirmware}><FileUp />{firmware ? `${firmware.name} · ${firmware.version}` : "选择固件"}</Button><AlertDialog><AlertDialogTrigger asChild><Button className="w-full" disabled={touchFollowMode !== false || !selectedUsb || !firmware || usbLocked}><Zap />刷写固件</Button></AlertDialogTrigger><AlertDialogContent><AlertDialogHeader><AlertDialogTitle>刷写 AZORIA Touch {firmware?.version}？</AlertDialogTitle><AlertDialogDescription>目标 {verifiedChip || "ESP32-S3"}，固件校验通过后写入。</AlertDialogDescription></AlertDialogHeader><AlertDialogFooter><AlertDialogCancel>取消</AlertDialogCancel><AlertDialogAction onClick={() => { if (!firmware) return; setBusy(true); void window.azoria.device.verifyUsb(selectedUsb).then((identity) => { setVerifiedChip(identity.chip); return window.azoria.device.flash(selectedUsb, firmware.path, firmware.sha256) }).then(() => { setMessage("固件刷写完成"); void detectUsb(); void discoverLan() }).catch((error) => setMessage(error instanceof Error ? error.message : "身份校验或刷写失败")).finally(() => setBusy(false)) }}>校验并开始刷写</AlertDialogAction></AlertDialogFooter></AlertDialogContent></AlertDialog></CardContent></Card>
-          <Card><CardHeader><CardTitle className="flex items-center gap-2"><ShieldCheck />开发诊断</CardTitle></CardHeader><CardContent className="space-y-3 text-sm"><div className="flex justify-between rounded-lg border border-white/10 p-4"><span className="text-zinc-400">显示器配置表</span><span>{connection.profileName}</span></div><div className="flex justify-between rounded-lg border border-white/10 p-4"><span className="text-zinc-400">控制路径</span><span>{transportLabel(connection.transport, displays.find((display) => display.id === connection.displayId)?.system)}</span></div><div className="flex justify-between rounded-lg border border-white/10 p-4"><span className="text-zinc-400">USB 候选过滤</span><span>Espressif + MAC</span></div><div className="flex justify-between rounded-lg border border-white/10 p-4"><span className="text-zinc-400">刷写前校验</span><span>ESP32-S3 + MAC 一致</span></div></CardContent></Card>
+        {developerMode && <TabsContent value="developer" className="workspace developer-page">
+          <header className="page-heading"><h1>开发者工具</h1>
+            <Button variant="outline" size="sm" onClick={() => setTab("diagnostics")}><Activity />查看诊断</Button>
+          </header>
+          <Card><CardHeader><CardTitle className="flex items-center gap-2"><Cable />固件刷写</CardTitle><CardDescription>仅识别 Espressif 设备，写入前会校验 ESP32-S3 芯片、MAC 地址与固件。</CardDescription></CardHeader><CardContent className="space-y-4">{usb.length > 1 && <Select value={selectedUsb} disabled={usbLocked} onValueChange={(value) => { setSelectedUsb(value); setVerifiedChip("") }}><SelectTrigger aria-label="选择刷写设备"><SelectValue /></SelectTrigger><SelectContent>{usb.map((device) => <SelectItem key={device.path} value={device.path}>{device.name}</SelectItem>)}</SelectContent></Select>}{selectedDevice ? <div className="rounded-lg border border-white/10 bg-black p-4 text-sm text-zinc-400"><div className="flex items-center justify-between gap-3"><p className="text-white">{selectedDevice.name}</p><Badge variant="outline" className="border-white/10">{verifiedChip || (selectedDevice.verified ? "USB 身份已验证" : "ESP32-S3 候选设备")}</Badge></div><p className="mt-2 font-mono text-xs">{selectedDevice.path}</p></div> : <div className="rounded-lg border border-dashed border-white/10 p-8 text-center text-sm text-zinc-500">没有可刷写的 AZORIA Touch</div>}<div className="flex flex-wrap gap-3"><Button variant="outline" className="min-w-0 flex-1" onClick={selectFirmware}><FileUp />{firmware ? `${firmware.name} · ${firmware.version}` : "选择固件"}</Button><AlertDialog><AlertDialogTrigger asChild><Button disabled={touchFollowMode !== false || !selectedUsb || !firmware || usbLocked}><Zap />刷写固件</Button></AlertDialogTrigger><AlertDialogContent><AlertDialogHeader><AlertDialogTitle>刷写 AZORIA Touch {firmware?.version}？</AlertDialogTitle><AlertDialogDescription>目标 {verifiedChip || "ESP32-S3"}，固件校验通过后写入。</AlertDialogDescription></AlertDialogHeader><AlertDialogFooter><AlertDialogCancel>取消</AlertDialogCancel><AlertDialogAction onClick={() => { if (!firmware) return; setBusy(true); void window.azoria.device.verifyUsb(selectedUsb).then((identity) => { setVerifiedChip(identity.chip); return window.azoria.device.flash(selectedUsb, firmware.path, firmware.sha256) }).then(() => { setMessage("固件刷写完成"); void detectUsb(); void discoverLan() }).catch((error) => setMessage(error instanceof Error ? error.message : "身份校验或刷写失败")).finally(() => setBusy(false)) }}>校验并开始刷写</AlertDialogAction></AlertDialogFooter></AlertDialogContent></AlertDialog></div></CardContent></Card>
         </TabsContent>}
     </main>
     {message && <div className="desktop-notice" role="status">{message}</div>}

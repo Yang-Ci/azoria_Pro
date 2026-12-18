@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from "react"
-import { ArrowDown, ArrowUp, Clock3, Film, Image as ImageIcon, ListVideo, Plus, RefreshCw, SkipForward, Trash2, Upload } from "lucide-react"
+import { ArrowDown, ArrowUp, Clock3, Film, Image as ImageIcon, ListVideo, Plus, RefreshCw, SkipForward, Trash2 } from "lucide-react"
 import type { LanDevice, WallpaperIdleMinutes, WallpaperLibraryItem, WallpaperLibrarySnapshot, WallpaperPlaybackSettings } from "../../../shared/contracts"
 import { createWallpaperUpload, wallpaperKind, type WallpaperCrop } from "../wallpaper-format"
 import { WallpaperCropDialog } from "./wallpaper-crop-dialog"
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Switch } from "@/components/ui/switch"
@@ -120,7 +120,7 @@ export function WallpaperCard({ devices, onMessage }: { devices: LanDevice[]; on
 
   return <Card>
     <CardHeader className="flex flex-row items-start justify-between gap-4 space-y-0">
-      <div className="space-y-2"><CardTitle className="flex items-center gap-2"><ImageIcon className="size-5" />壁纸库</CardTitle><CardDescription>收藏图片与动态壁纸，为 Touch 安排每天的画面</CardDescription></div>
+      <CardTitle><ImageIcon />壁纸库</CardTitle>
       <Button variant="outline" size="sm" disabled={busy || !library} onClick={() => inputRef.current?.click()}><Plus className="size-4" />添加壁纸</Button>
     </CardHeader>
     <CardContent className="space-y-6">
@@ -146,7 +146,7 @@ export function WallpaperCard({ devices, onMessage }: { devices: LanDevice[]; on
             <label className="flex cursor-pointer items-center gap-2 text-xs text-muted-foreground"><input type="checkbox" checked={draft?.playlist.includes(item.id) ?? false} disabled={busy || !draft} onChange={() => togglePlaylist(item.id)} aria-label={`将 ${item.name} 加入播放列表`} className="accent-primary" />加入播放列表{draft?.playlist.includes(item.id) ? <span className="ml-auto font-mono">{draft.playlist.indexOf(item.id) + 1}</span> : null}</label>
           </div>
         </div>)}
-      </div> : <div className="flex flex-col items-center gap-3 rounded-lg border border-dashed border-border px-6 py-10 text-center"><ImageIcon className="size-8 text-muted-foreground" /><p className="text-sm">{library ? "添加第一张壁纸" : "正在读取壁纸库…"}</p><p className="text-xs text-muted-foreground">选择图片或视频，先预览裁切效果，再保存到壁纸库。</p><Button variant="outline" disabled={busy || !library} onClick={() => inputRef.current?.click()}><Upload className="size-4" />选择图片或视频</Button></div>}
+      </div> : <p className="text-sm text-muted-foreground">{library ? "暂无壁纸，可添加图片或视频并预览裁切效果。" : "正在读取壁纸库…"}</p>}
       {current && devices.filter(device => device.wallpaperHash !== current.sha256 &&
         device.wallpaperLimit !== undefined && current.size > device.wallpaperLimit).map(device =>
         <p key={device.id} role="status" className="text-sm text-amber-400">{device.name} 无法同步当前壁纸。可接收 {Math.floor(device.wallpaperLimit! / 1024)} KiB，壁纸需要 {Math.ceil(current.size / 1024)} KiB。设备已保留原壁纸。</p>)}
@@ -169,7 +169,11 @@ export function WallpaperCard({ devices, onMessage }: { devices: LanDevice[]; on
         <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border pt-4"><div className="text-xs text-muted-foreground">{library?.nextSwitchAt ? `下次切换 ${new Date(library.nextSwitchAt).toLocaleString("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false })}` : "自动轮播未开启"}{dirty.current ? " · 显示的是已保存的计划" : ""}</div><div className="flex flex-wrap gap-2"><Button variant="outline" size="sm" disabled={busy || dirty.current || (library?.playback.playlist.length ?? 0) < 2} onClick={() => void run(() => window.azoria.wallpaper.next(), "已切换到播放列表中的下一张壁纸")}><SkipForward className="size-4" />下一张</Button><Button variant="ghost" size="sm" disabled={busy || !dirty.current} onClick={discardPlayback}>撤销修改</Button><Button size="sm" disabled={busy || !dirty.current} onClick={() => void savePlayback()}>保存播放设置</Button></div></div>
       </fieldset> : null}
       <div className="flex flex-wrap items-center justify-between gap-3 text-xs text-muted-foreground"><span>{items.length}/100 张{devices.length ? ` · ${tfCount ? "TF 卡已就绪" : "板载存储或等待设备上报"}` : ""}</span>{current ? <Button variant="ghost" size="sm" disabled={busy} onClick={() => void run(() => window.azoria.wallpaper.remove(), "已停止显示壁纸并暂停播放计划，壁纸库仍保留")}>停止显示</Button> : null}</div>
-      <p className="text-xs leading-5 text-muted-foreground">插入 TF 卡后，在同一局域网同步一次播放列表，退出 YangCi 后 Touch 也会按保存的间隔轮播。每日定时切换由运行中的 YangCi 执行。动态壁纸统一为原生 480 × 480、约 6 帧/秒，保留前 10 秒以内片段。实际播放速度取决于画面内容。TF 卡最大 24 MB，板载存储最大 3 MB。已有视频需重新导入才能应用新参数。</p>
+      <details className="text-xs leading-5 text-muted-foreground">
+        <summary>离线轮播与视频规格</summary>
+        <p>插入 TF 卡并在局域网同步播放列表后，Touch 可离线轮播。每日定时切换需保持 YangCi 运行。</p>
+        <p>视频保留前 10 秒，转换为 480 × 480、约 6 帧/秒。TF 卡上限 24 MB，板载上限 3 MB。旧视频需重新导入。</p>
+      </details>
       <input ref={inputRef} type="file" accept="image/*,video/*" className="sr-only" aria-label="选择图片或视频壁纸" onChange={event => {
         const selected = event.target.files?.[0]; event.target.value = ""
         if (selected) { try { wallpaperKind(selected); setError(null); setFile(selected) } catch (error) { setError(errorMessage(error)) } }
