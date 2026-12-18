@@ -1,7 +1,9 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from "react"
 import { Activity, AudioLines, Battery, Bluetooth, Cable, Check, Copy, Minus, Square, X, CodeXml, Cpu, FileUp, Monitor, Radio, RefreshCw, Router, Settings, ShieldCheck, SlidersHorizontal, Sun, Tablet, Volume2, VolumeX, Zap } from "lucide-react"
 import type { ControlName, ControlTarget, DiagnosticsReport, FirmwareImage, LanDevice, MonitorConnectionInfo, MonitorDisplaySummary, MonitorInputTarget, MonitorStatus, MonitorSystem, MonitorTransport, UsbDevice } from "../../shared/contracts"
 import { connectBle } from "./ble"
+import { verifiedTouch } from "./wifi-provisioning"
+import { useTouchWifi } from "./use-touch-wifi"
 import { InputDeck } from "./components/input-deck"
 import { YcBrand } from "./components/brand"
 import { ProfileWizard } from "./components/profile-wizard"
@@ -133,13 +135,13 @@ export default function App() {
   }, [message])
   const [usb, setUsb] = useState<UsbDevice[]>([])
   const [usbDetecting, setUsbDetecting] = useState(false)
-  const [lanDevices, setLanDevices] = useState<LanDevice[]>([])
+  const [lanSnapshot, setLanDevices] = useState<LanDevice[]>([])
   const [selectedUsb, setSelectedUsb] = useState("")
-  const [networks, setNetworks] = useState<Array<{ ssid: string; rssi: number; secure: boolean }>>([])
-  const [wifiScanning, setWifiScanning] = useState(false)
-  const [wifiMessage, setWifiMessage] = useState("")
-  const [ssid, setSsid] = useState("")
-  const [password, setPassword] = useState("")
+  const touch = verifiedTouch(usb, selectedUsb)
+  const wifi = useTouchWifi(touch, lanSnapshot, setLanDevices)
+  const lanDevices = wifi.devices
+  const usbLocked = busy || usbDetecting || !!wifi.operation
+  const detectingRef = useRef(false)
   const [bleName, setBleName] = useState("")
   const [bleConnecting, setBleConnecting] = useState(false)
   const [blePrepared, setBlePrepared] = useState(false)
@@ -192,17 +194,21 @@ export default function App() {
     catch { /* The background loop will retry the next DDC/CI read. */ }
   }, [])
   const detectUsb = useCallback(async (notify = true) => {
+    if (detectingRef.current) return
+    detectingRef.current = true
     setUsbDetecting(true)
     try {
       const devices = await window.azoria.device.listUsb()
       setUsb(devices)
-      setSelectedUsb((current) => devices.some((device) => device.path === current) ? current : devices[0]?.path || "")
+      setSelectedUsb(current => verifiedTouch(devices, current)?.path
+        ?? devices.find(device => device.path === current)?.path ?? devices[0]?.path ?? "")
       setVerifiedChip("")
-      const verified = devices.find((device) => device.verified)
-      if (notify) setMessage(verified ? `已识别 ${verified.name}` : "未检测到可用的 Touch USB 连接")
+      const verified = devices.filter(device => device.verified)
+      if (notify) setMessage(verified.length ? `已识别 ${verified.length} 台 Touch` : "未检测到可用的 Touch USB 连接")
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "USB 检测失败")
     } finally {
+      detectingRef.current = false
       setUsbDetecting(false)
     }
   }, [])
@@ -284,9 +290,12 @@ export default function App() {
     }
   }, [tab])
 
+  const detectOnTouchEntry = useEffectEvent(() => {
+    if (!wifi.operation && !wifi.searching) void detectUsb(false)
+  })
   useEffect(() => {
-    if (tab === "touch") void detectUsb()
-  }, [tab, detectUsb])
+    if (tab === "touch") detectOnTouchEntry()
+  }, [tab])
 
   const setControl = async (control: ControlName, value: number | boolean | ControlTarget) => {
     const request = ++controlRequestsRef.current[control]
@@ -318,50 +327,8 @@ export default function App() {
   }
   const selectedDevice = useMemo(() => usb.find((device) => device.path === selectedUsb), [usb, selectedUsb])
   const internalPanel = status.input === "internal" || connection.transport === "internal-panel"
-  const scanWifi = async () => {
-    setBusy(true)
-    setWifiScanning(true)
-    setMessage("正在扫描 2.4 GHz 网络")
-    setWifiMessage("正在扫描 2.4 GHz 网络，小屏会暂时断开 Wi‑Fi。")
-    try {
-      const found = await window.azoria.device.scanWifi(selectedUsb)
-      setNetworks(found)
-      setMessage(found.length ? `已发现 ${found.length} 个 2.4 GHz 网络` : "未发现可用的 2.4 GHz 网络")
-      setWifiMessage(found.length ? `已发现 ${found.length} 个网络；未列出的网络可以手动输入名称。` : "未发现网络；可以手动输入名称，或检查路由器的 2.4 GHz 信号。")
-    } catch (error) {
-      setMessage(error instanceof Error ? error.message : "Wi-Fi 扫描失败")
-      setWifiMessage(error instanceof Error ? error.message : "Wi‑Fi 扫描失败")
-    } finally {
-      setWifiScanning(false)
-      setBusy(false)
-    }
-  }
-  const saveWifi = async () => {
-    setBusy(true)
-    setWifiMessage("正在连接 Wi‑Fi，请保持 USB 连接。")
-    try {
-      await window.azoria.device.configureWifi(selectedUsb, ssid, password)
-      setPassword("")
-      setMessage("Wi‑Fi 配置已保存，小屏正在重启")
-      setWifiMessage("Wi‑Fi 配置已保存，小屏正在重启并搜索局域网设备。")
-      let found: LanDevice[] = []
-      for (let attempt = 0; attempt < 4; attempt++) {
-        await new Promise((resolve) => window.setTimeout(resolve, 2000))
-        found = await window.azoria.device.discoverLan()
-        setLanDevices(found)
-      }
-      setWifiMessage(found.length
-        ? `Wi‑Fi 配置已保存；局域网发现 ${found.length} 台设备，请确认小屏已上线。`
-        : "Wi‑Fi 配置已保存，但尚未发现局域网设备。请检查电脑和小屏是否在同一网段，以及路由器是否开启设备隔离。")
-    } catch (error) {
-      const detail = error instanceof Error ? error.message : "Wi‑Fi 配置或局域网搜索失败"
-      setMessage(detail)
-      setWifiMessage(detail)
-    } finally {
-      setBusy(false)
-    }
-  }
-  const prepareBluetooth = () => { setBusy(true); void window.azoria.device.prepareBle(selectedUsb).then(() => { setBlePrepared(true); setMessage("AZORIA Touch 蓝牙已就绪") }).catch((error) => setMessage(error instanceof Error ? error.message : "蓝牙配对准备失败")).finally(() => setBusy(false)) }
+  const prepareBluetooth = () => { if (!touch) return; setBusy(true); void window.azoria.device.prepareBle(touch.path).then(() => { setBlePrepared(true); setMessage("AZORIA Touch 蓝牙已就绪") }).catch((error) => setMessage(error instanceof Error ? error.message : "蓝牙配对准备失败")).finally(() => setBusy(false)) }
+  useEffect(() => { setBlePrepared(false) }, [touch?.path, touch?.serialNumber])
   const connectBluetooth = () => {
     setBleConnecting(true)
     void connectBle(
@@ -475,8 +442,41 @@ export default function App() {
         <TabsContent value="touch" className="grid gap-5 lg:grid-cols-2">
           <Card className="lg:col-span-2"><CardHeader><CardTitle>Touch 跟随模式</CardTitle><CardDescription>多台电脑使用 YangCi 时，在只需要岛仔的电脑上开启。开启后本机不连接或控制 Touch，岛仔和本机显示器功能仍可使用。设置只保存在这台电脑，切换后 YangCi 会自动重启。</CardDescription></CardHeader><CardContent><div className="flex items-center justify-between gap-4"><Label htmlFor="touch-follow-mode">{touchFollowMode ? "跟随模式已开启" : "跟随模式"}</Label><Switch id="touch-follow-mode" checked={touchFollowMode === true} disabled={touchFollowMode === null || changingTouchMode} onCheckedChange={value => void changeTouchMode(value)} /></div></CardContent></Card>
           {touchFollowMode === false && <>
-          <Card><CardHeader><CardTitle>AZORIA Touch</CardTitle></CardHeader><CardContent className="space-y-4">{lanDevices.length ? <div className="space-y-2">{lanDevices.map((device) => <div key={device.id} className="rounded-lg border border-white/10 bg-black p-5"><div className="flex items-center justify-between"><p className="font-medium">{device.name}</p><Badge variant="outline" className="border-white/10"><Check />已连接</Badge></div></div>)}</div> : selectedDevice?.verified ? <div className="rounded-lg border border-white/10 bg-black p-5"><div className="flex items-center justify-between"><div><p className="font-medium">{selectedDevice.name}</p><p className="mt-1 text-sm text-zinc-500">USB 已连接{bleName ? " · 蓝牙已连接" : ""}</p></div><Badge variant="outline" className="border-white/10"><Check />已识别</Badge></div></div> : bleName ? <div className="rounded-lg border border-white/10 bg-black p-5"><div className="flex items-center justify-between"><div><p className="font-medium">{bleName}</p><p className="mt-1 text-sm text-zinc-500">蓝牙已连接</p></div><Badge variant="outline" className="border-white/10"><Bluetooth />已识别</Badge></div></div> : <div className="rounded-lg border border-dashed border-white/10 p-8 text-center text-sm text-zinc-500">未发现 AZORIA Touch</div>}<div className="grid grid-cols-2 gap-2"><Button variant="outline" disabled={busy || usbDetecting} onClick={() => void detectUsb()}><RefreshCw />{usbDetecting ? "正在检测…" : "重新检测 USB"}</Button>{selectedDevice?.verified && !blePrepared && <Button variant="outline" disabled={busy} onClick={prepareBluetooth}><Cable />准备蓝牙</Button>}<Button variant="outline" disabled={bleConnecting} onClick={connectBluetooth}><Bluetooth />{bleName ? "蓝牙已连接" : bleConnecting ? "正在连接" : "连接蓝牙"}</Button></div></CardContent></Card>
-          <Card><CardHeader><CardTitle className="flex items-center gap-2"><Router />Wi‑Fi 配置</CardTitle><CardDescription>小屏连接 2.4 GHz Wi‑Fi；电脑使用网线也可以，同一局域网即可。</CardDescription></CardHeader><CardContent className="space-y-3">{!selectedDevice?.verified && <p className="text-sm text-zinc-500">请连接 USB 数据线并点击“重新检测 USB”进行配网。</p>}<Button variant="outline" className="w-full" disabled={!selectedDevice?.verified || busy} onClick={() => void scanWifi()}>{wifiScanning ? "正在扫描…" : "扫描 2.4 GHz 网络"}</Button><Select value={ssid} onValueChange={setSsid}><SelectTrigger><SelectValue placeholder="选择扫描到的 Wi‑Fi" /></SelectTrigger><SelectContent>{networks.map((network) => <SelectItem key={network.ssid} value={network.ssid}>{network.secure ? "加密 · " : "开放 · "}{network.ssid} · {network.rssi} dBm</SelectItem>)}</SelectContent></Select><input className="h-10 w-full rounded-md border border-white/10 bg-black px-3 text-sm outline-none focus:border-white/30" value={ssid} onChange={(event) => setSsid(event.target.value)} placeholder="Wi‑Fi 名称（也可手动输入）" aria-label="Wi‑Fi 名称" /><input className="h-10 w-full rounded-md border border-white/10 bg-black px-3 text-sm outline-none focus:border-white/30" type="password" value={password} onChange={(event) => setPassword(event.target.value)} placeholder="Wi‑Fi 密码" aria-label="Wi‑Fi 密码" /><Button className="w-full" disabled={!selectedDevice?.verified || !ssid || busy} onClick={() => void saveWifi()}>保存并连接</Button>{wifiMessage && <p role="status" className="text-sm text-zinc-400">{wifiMessage}</p>}</CardContent></Card>
+          <Card><CardHeader><CardTitle>AZORIA Touch</CardTitle></CardHeader><CardContent className="space-y-4">
+            {usb.filter(device => device.verified).length > 1 && <Select value={touch?.path} disabled={usbLocked}
+              onValueChange={path => { wifi.resetConfirmation(); setSelectedUsb(path); setVerifiedChip("") }}>
+              <SelectTrigger aria-label="选择要配置的 Touch"><SelectValue /></SelectTrigger>
+              <SelectContent>{usb.filter(device => device.verified).map(device =>
+                <SelectItem key={device.path} value={device.path}>{device.name}</SelectItem>)}</SelectContent>
+            </Select>}
+            {lanDevices.length ? <div className="space-y-2">{lanDevices.map((device) => <div key={device.id} className="rounded-lg border border-white/10 bg-black p-5"><div className="flex items-center justify-between"><p className="font-medium">{device.name}</p><Badge variant="outline" className="border-white/10"><Check />已连接</Badge></div></div>)}</div> : touch ? <div className="rounded-lg border border-white/10 bg-black p-5"><div className="flex items-center justify-between"><div><p className="font-medium">{touch.name}</p><p className="mt-1 text-sm text-zinc-500">USB 已连接{bleName ? " · 蓝牙已连接" : ""}</p></div><Badge variant="outline" className="border-white/10"><Check />已识别</Badge></div></div> : bleName ? <div className="rounded-lg border border-white/10 bg-black p-5"><div className="flex items-center justify-between"><div><p className="font-medium">{bleName}</p><p className="mt-1 text-sm text-zinc-500">蓝牙已连接</p></div><Badge variant="outline" className="border-white/10"><Bluetooth />已识别</Badge></div></div> : <div className="rounded-lg border border-dashed border-white/10 p-8 text-center text-sm text-zinc-500">未发现 AZORIA Touch</div>}<div className="grid grid-cols-2 gap-2"><Button variant="outline" disabled={usbLocked} onClick={() => void detectUsb()}><RefreshCw />{usbDetecting ? "正在检测…" : "重新检测 USB"}</Button>{touch && !blePrepared && <Button variant="outline" disabled={usbLocked} onClick={prepareBluetooth}><Cable />准备蓝牙</Button>}<Button variant="outline" disabled={bleConnecting} onClick={connectBluetooth}><Bluetooth />{bleName ? "蓝牙已连接" : bleConnecting ? "正在连接" : "连接蓝牙"}</Button></div></CardContent></Card>
+          <Card>
+            <CardHeader>
+              <CardTitle className="flex items-center gap-2"><Router />Wi‑Fi 配置</CardTitle>
+              <CardDescription>小屏连接 2.4 GHz Wi‑Fi，电脑可用网线，两者需在同一局域网。</CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-3">
+              {!touch && !usbDetecting && !wifi.searching && <p className="text-sm text-zinc-500">请连接 USB 数据线并点击“重新检测 USB”进行配网。</p>}
+              <Button variant="outline" className="w-full" disabled={!touch || usbLocked || wifi.searching} onClick={() => void wifi.scan()}>
+                {wifi.operation === "scan" ? "正在扫描…" : "扫描 2.4 GHz 网络"}
+              </Button>
+              <Select value={wifi.networks.some(network => network.ssid === wifi.ssid) ? wifi.ssid : ""}
+                disabled={usbLocked || !wifi.networks.length} onValueChange={wifi.changeSsid}>
+                <SelectTrigger aria-label="选择扫描到的 Wi‑Fi"><SelectValue placeholder="选择扫描到的 Wi‑Fi" /></SelectTrigger>
+                <SelectContent>{wifi.networks.map(network =>
+                  <SelectItem key={network.ssid} value={network.ssid}>{network.secure ? "加密 · " : "开放 · "}{network.ssid} · {network.rssi} dBm</SelectItem>)}</SelectContent>
+              </Select>
+              <input className="h-10 w-full rounded-md border border-white/10 bg-black px-3 text-sm outline-none focus:border-white/30"
+                disabled={usbLocked} value={wifi.ssid} onChange={event => wifi.changeSsid(event.target.value)} placeholder="Wi‑Fi 名称（也可手动输入）" aria-label="Wi‑Fi 名称" />
+              <input className="h-10 w-full rounded-md border border-white/10 bg-black px-3 text-sm outline-none focus:border-white/30"
+                disabled={usbLocked || wifi.secure === false} type="password" autoComplete="new-password" value={wifi.password}
+                onChange={event => wifi.changePassword(event.target.value)} placeholder={wifi.secure === false ? "开放网络，无需密码" : "Wi‑Fi 密码"} aria-label="Wi‑Fi 密码" />
+              <Button className="w-full" disabled={usbLocked || !wifi.canSave} onClick={() => void wifi.save()}>
+                {wifi.operation === "save" ? "正在连接…" : wifi.searching ? "等待小屏上线…" : "保存并连接"}
+              </Button>
+              {wifi.message && <p role="status" className="text-sm text-zinc-400">{wifi.message}</p>}
+            </CardContent>
+          </Card>
           <div className="lg:col-span-2"><TouchSleepCard onMessage={setMessage} /></div>
           <div className="lg:col-span-2"><WallpaperCard devices={lanDevices} onMessage={setMessage} /></div>
           </>}
@@ -533,7 +533,7 @@ export default function App() {
         </TabsContent>
 
         {developerMode && <TabsContent value="developer" className="grid gap-5 lg:grid-cols-2">
-          <Card><CardHeader><CardTitle className="flex items-center gap-2"><Cable />固件刷写</CardTitle></CardHeader><CardContent className="space-y-4">{usb.length > 1 && <Select value={selectedUsb} onValueChange={(value) => { setSelectedUsb(value); setVerifiedChip("") }}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent>{usb.map((device) => <SelectItem key={device.path} value={device.path}>{device.name}</SelectItem>)}</SelectContent></Select>}{selectedDevice ? <div className="rounded-lg border border-white/10 bg-black p-4 text-sm text-zinc-400"><div className="flex items-center justify-between gap-3"><p className="text-white">{selectedDevice.name}</p><Badge variant="outline" className="border-white/10">{verifiedChip || (selectedDevice.verified ? "USB 身份已验证" : "ESP32-S3 候选设备")}</Badge></div><p className="mt-2 font-mono text-xs">{selectedDevice.path}</p></div> : <div className="rounded-lg border border-dashed border-white/10 p-8 text-center text-sm text-zinc-500">没有可刷写的 AZORIA Touch</div>}<Button variant="outline" className="w-full" onClick={selectFirmware}><FileUp />{firmware ? `${firmware.name} · ${firmware.version}` : "选择固件"}</Button><AlertDialog><AlertDialogTrigger asChild><Button className="w-full" disabled={touchFollowMode !== false || !selectedUsb || !firmware || busy}><Zap />刷写固件</Button></AlertDialogTrigger><AlertDialogContent><AlertDialogHeader><AlertDialogTitle>刷写 AZORIA Touch {firmware?.version}？</AlertDialogTitle><AlertDialogDescription>目标 {verifiedChip || "ESP32-S3"}，固件校验通过后写入。</AlertDialogDescription></AlertDialogHeader><AlertDialogFooter><AlertDialogCancel>取消</AlertDialogCancel><AlertDialogAction onClick={() => { if (!firmware) return; setBusy(true); void window.azoria.device.verifyUsb(selectedUsb).then((identity) => { setVerifiedChip(identity.chip); return window.azoria.device.flash(selectedUsb, firmware.path, firmware.sha256) }).then(() => { setMessage("固件刷写完成"); void detectUsb(); void discoverLan() }).catch((error) => setMessage(error instanceof Error ? error.message : "身份校验或刷写失败")).finally(() => setBusy(false)) }}>校验并开始刷写</AlertDialogAction></AlertDialogFooter></AlertDialogContent></AlertDialog></CardContent></Card>
+          <Card><CardHeader><CardTitle className="flex items-center gap-2"><Cable />固件刷写</CardTitle></CardHeader><CardContent className="space-y-4">{usb.length > 1 && <Select value={selectedUsb} disabled={usbLocked} onValueChange={(value) => { setSelectedUsb(value); setVerifiedChip("") }}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent>{usb.map((device) => <SelectItem key={device.path} value={device.path}>{device.name}</SelectItem>)}</SelectContent></Select>}{selectedDevice ? <div className="rounded-lg border border-white/10 bg-black p-4 text-sm text-zinc-400"><div className="flex items-center justify-between gap-3"><p className="text-white">{selectedDevice.name}</p><Badge variant="outline" className="border-white/10">{verifiedChip || (selectedDevice.verified ? "USB 身份已验证" : "ESP32-S3 候选设备")}</Badge></div><p className="mt-2 font-mono text-xs">{selectedDevice.path}</p></div> : <div className="rounded-lg border border-dashed border-white/10 p-8 text-center text-sm text-zinc-500">没有可刷写的 AZORIA Touch</div>}<Button variant="outline" className="w-full" onClick={selectFirmware}><FileUp />{firmware ? `${firmware.name} · ${firmware.version}` : "选择固件"}</Button><AlertDialog><AlertDialogTrigger asChild><Button className="w-full" disabled={touchFollowMode !== false || !selectedUsb || !firmware || usbLocked}><Zap />刷写固件</Button></AlertDialogTrigger><AlertDialogContent><AlertDialogHeader><AlertDialogTitle>刷写 AZORIA Touch {firmware?.version}？</AlertDialogTitle><AlertDialogDescription>目标 {verifiedChip || "ESP32-S3"}，固件校验通过后写入。</AlertDialogDescription></AlertDialogHeader><AlertDialogFooter><AlertDialogCancel>取消</AlertDialogCancel><AlertDialogAction onClick={() => { if (!firmware) return; setBusy(true); void window.azoria.device.verifyUsb(selectedUsb).then((identity) => { setVerifiedChip(identity.chip); return window.azoria.device.flash(selectedUsb, firmware.path, firmware.sha256) }).then(() => { setMessage("固件刷写完成"); void detectUsb(); void discoverLan() }).catch((error) => setMessage(error instanceof Error ? error.message : "身份校验或刷写失败")).finally(() => setBusy(false)) }}>校验并开始刷写</AlertDialogAction></AlertDialogFooter></AlertDialogContent></AlertDialog></CardContent></Card>
           <Card><CardHeader><CardTitle className="flex items-center gap-2"><ShieldCheck />开发诊断</CardTitle></CardHeader><CardContent className="space-y-3 text-sm"><div className="flex justify-between rounded-lg border border-white/10 p-4"><span className="text-zinc-400">显示器配置表</span><span>{connection.profileName}</span></div><div className="flex justify-between rounded-lg border border-white/10 p-4"><span className="text-zinc-400">控制路径</span><span>{transportLabel(connection.transport, displays.find((display) => display.id === connection.displayId)?.system)}</span></div><div className="flex justify-between rounded-lg border border-white/10 p-4"><span className="text-zinc-400">USB 候选过滤</span><span>Espressif + MAC</span></div><div className="flex justify-between rounded-lg border border-white/10 p-4"><span className="text-zinc-400">刷写前校验</span><span>ESP32-S3 + MAC 一致</span></div></CardContent></Card>
         </TabsContent>}
     </main>

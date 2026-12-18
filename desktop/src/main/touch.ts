@@ -2,12 +2,13 @@ import { execFile } from "node:child_process"
 import { createHash } from "node:crypto"
 import { existsSync } from "node:fs"
 import { readFile, stat } from "node:fs/promises"
+import { isIPv4 } from "node:net"
 import { homedir } from "node:os"
 import path from "node:path"
 import { StringDecoder } from "node:string_decoder"
 import { promisify } from "node:util"
 import { SerialPort } from "serialport"
-import type { FirmwareImage, UsbDevice } from "../shared/contracts"
+import type { FirmwareImage, UsbDevice, WifiProvisioning } from "../shared/contracts"
 
 const run = promisify(execFile)
 
@@ -73,11 +74,14 @@ export class TouchManager {
     return devices
   }
 
-  private async assertDevice(devicePath: string): Promise<void> {
-    const devices = await this.listUsb()
-    if (!devices.some((device) => device.path === devicePath)) {
-      throw new Error("目标不是当前检测到的 USB 设备")
+  private async assertDevice(devicePath: string, requireTouch = false, serialNumber?: string): Promise<UsbDevice> {
+    const device = (await this.listUsb()).find(item => item.path === devicePath)
+    if (!device) throw new Error("目标不是当前检测到的 USB 设备")
+    // Recovery flashing must still be able to identify an unprovisioned ESP32.
+    if (requireTouch && (!device.verified || (serialNumber && device.serialNumber !== serialNumber))) {
+      throw new Error("未识别到所选 Touch，请重新检测 USB 后再试")
     }
+    return device
   }
 
   async verifyUsb(devicePath: string): Promise<{ chip: string; mac: string }> {
@@ -180,8 +184,8 @@ export class TouchManager {
     })
   }
 
-  async scanWifi(devicePath: string) {
-    await this.assertDevice(devicePath)
+  async scanWifi(devicePath: string, serialNumber?: string) {
+    await this.assertDevice(devicePath, true, serialNumber)
     const response = await this.exchange(devicePath, "AZORIA_SCAN\n", "AZORIA_NETWORKS_DONE", 45000)
     return response.split(/\r?\n/).filter((line) => line.startsWith("AZORIA_NETWORK ")).flatMap((line) => {
       const values = new URLSearchParams(line.slice("AZORIA_NETWORK ".length))
@@ -191,13 +195,21 @@ export class TouchManager {
     })
   }
 
-  async configureWifi(devicePath: string, ssid: string, password: string): Promise<void> {
-    await this.assertDevice(devicePath)
+  async configureWifi(devicePath: string, ssid: string, password: string, serialNumber?: string): Promise<WifiProvisioning> {
+    const device = await this.assertDevice(devicePath, true, serialNumber)
     if (!ssid || new TextEncoder().encode(ssid).length > 32) throw new Error("Wi‑Fi 名称无效")
     if (new TextEncoder().encode(password).length > 63) throw new Error("Wi‑Fi 密码过长")
     const values = new URLSearchParams({ ssid, pass: password, host: "", port: "8732", token: this.token })
     try {
-      await this.exchange(devicePath, `AZORIA_CONFIG ${values}\n`, "AZORIA_OK", 45000)
+      const response = await this.exchange(devicePath, `AZORIA_CONFIG ${values}\n`, "AZORIA_OK", 45000)
+      const ip = /^AZORIA_WIFI_OK ip=([0-9.]+)\s*$/m.exec(response)?.[1]
+      // USB exposes MAC bytes in network order. Firmware prints ESP.getEfuseMac()
+      // as a little-endian integer. Windows may expose only a USB instance suffix.
+      const mac = device.serialNumber?.replace(/[:-]/g, "")
+      const deviceId = mac && /^[0-9a-f]{12}$/i.test(mac)
+        ? Buffer.from(mac, "hex").reverse().toString("hex").toUpperCase()
+        : undefined
+      return { savedAt: Date.now(), deviceId, address: ip && isIPv4(ip) && ip !== "0.0.0.0" ? ip : undefined }
     } catch (error) {
       if (error instanceof Error && error.message === "小屏幕 USB 响应超时") {
         throw new Error("配网结果未确认：USB 响应超时。小屏可能仍在连接或已重启，请检查小屏网络状态后再重试")
@@ -207,7 +219,7 @@ export class TouchManager {
   }
 
   async prepareBle(devicePath: string): Promise<void> {
-    await this.assertDevice(devicePath)
+    await this.assertDevice(devicePath, true)
     const values = new URLSearchParams({ token: this.token })
     await this.exchange(devicePath, `AZORIA_PAIR ${values}\n`, "AZORIA_OK", 5000)
   }

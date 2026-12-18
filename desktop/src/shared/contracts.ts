@@ -210,7 +210,14 @@ export interface FirmwareImage {
   sha256: string
 }
 
+export interface WifiProvisioning {
+  savedAt: number
+  deviceId?: string
+  address?: string
+}
+
 export interface LanDevice {
+  seenAt?: number
   id: string
   name: string
   address: string
@@ -534,8 +541,8 @@ export interface DesktopApi {
     discoverLan(): Promise<LanDevice[]>
     listLan(): Promise<LanDevice[]>
     verifyUsb(path: string): Promise<{ chip: string; mac: string }>
-    scanWifi(path: string): Promise<Array<{ ssid: string; rssi: number; secure: boolean }>>
-    configureWifi(path: string, ssid: string, password: string): Promise<void>
+    scanWifi(path: string, serialNumber?: string): Promise<Array<{ ssid: string; rssi: number; secure: boolean }>>
+    configureWifi(path: string, ssid: string, password: string, serialNumber?: string): Promise<WifiProvisioning>
     prepareBle(path: string): Promise<void>
     selectFirmware(): Promise<FirmwareImage | null>
     flash(path: string, firmwarePath: string, expectedSha256: string): Promise<void>

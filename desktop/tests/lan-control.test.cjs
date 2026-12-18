@@ -93,3 +93,20 @@ test('Touch registration can clear the wallpaper hash and report zero available 
   assert.equal(device.wallpaperHash, '')
   assert.equal(device.wallpaperLimit, 0)
 })
+
+test('a LAN search without replies preserves the original observation time', async t => {
+  const { lan } = fixture(t)
+  lan.start = async () => {}
+  lan.discoverOn = async () => {}
+  const id = '68F6578FEE68'
+  lan.rememberTouch(id, '192.168.1.3', { wallpaperStorage: 'tf' })
+  const before = Date.now() - 30000
+  lan.touchDevices.get(id).seenAt = before
+  const [cached] = await lan.discover()
+  assert.equal(cached.seenAt, before)
+  lan.rememberTouch(id, '192.168.1.4')
+  const [fresh] = lan.devices()
+  assert.ok(fresh.seenAt > before)
+  assert.equal(fresh.wallpaperStorage, 'tf')
+  assert.equal(fresh.address, '192.168.1.4')
+})

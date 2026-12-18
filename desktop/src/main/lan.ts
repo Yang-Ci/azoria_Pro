@@ -309,7 +309,7 @@ export class LanController {
     for (const [id, touch] of this.touchDevices) {
       if (now - touch.seenAt > touchMaxAgeMs) this.touchDevices.delete(id)
     }
-    return [...this.touchDevices.values()].map(({ device }) => device)
+    return [...this.touchDevices.values()].map(({ device, seenAt }) => ({ ...device, seenAt }))
   }
 
   private async handleCoordination(socket: Socket, network: PrivateInterface, message: Buffer, remote: RemoteInfo): Promise<void> {
@@ -739,32 +739,27 @@ export class LanController {
 
   async discover(): Promise<LanDevice[]> {
     await this.start()
-    const results = await Promise.all(privateInterfaces().map((network) => this.discoverOn(network)))
-    const devices = new Map(this.activeTouches().map((device) => [device.id, device]))
-    for (const result of results.flat()) {
-      this.rememberTouch(result.id, result.address, result)
-      devices.set(result.id, result)
-    }
-    return [...devices.values()]
+    await Promise.all(privateInterfaces().map((network) => this.discoverOn(network)))
+    // Only actual replies refresh seenAt. Finishing a probe must not renew old entries.
+    return this.activeTouches()
   }
 
   devices(): LanDevice[] {
     return this.activeTouches()
   }
 
-  private discoverOn(network: PrivateInterface): Promise<LanDevice[]> {
+  private discoverOn(network: PrivateInterface): Promise<void> {
     return new Promise((resolve) => {
       const socket = createSocket("udp4")
       const nonce = randomBytes(12).toString("hex")
       const probe = Buffer.from(`AZORIA_DESKTOP_DISCOVER_V1|${nonce}`)
-      const devices = new Map<string, LanDevice>()
       const pending = new Map<string, { id: string; name: string; firmware: string }>()
       let finished = false
       const finish = () => {
         if (finished) return
         finished = true
         socket.close()
-        resolve([...devices.values()])
+        resolve()
       }
       socket.on("message", (message, remote) => {
         if (!sameSubnet(remote.address, network)) return
@@ -781,9 +776,7 @@ export class LanController {
         } else if (fields[0] === "AZORIA_TOUCH_CONFIGURED_V1" && fields.length === 3) {
           const found = pending.get(remote.address)
           if (!found || found.id !== fields[2]) return
-          const device = { ...found, address: remote.address, paired: true }
           this.rememberTouch(found.id, remote.address, found)
-          devices.set(found.id, device)
         }
       })
       socket.on("error", finish)

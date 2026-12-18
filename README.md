@@ -148,13 +148,26 @@ Its license and asset notices ship with the component.
 
 ![Touch connection, Wi-Fi setup, screen orientation, and weekly sleep schedule](docs/images/yangci-desktop-touch-setup.jpg)
 
+#### Connect Touch to Wi-Fi
+
+1. Connect the screen with a USB data cable and open **AZORIA Touch**. If the setup controls are hidden, check **Touch follow mode** on this computer. Turning it off restarts YangCi.
+2. Select **Detect USB again**. Only verified Touch devices are eligible for setup. If several are connected, choose the target by USB port.
+3. Scan for 2.4 GHz networks or enter the network name manually. Scanning briefly disconnects Touch from Wi-Fi. Changing the network name clears the previous password. Scanned secure networks require a password. Open networks leave the password field disabled.
+4. Select **Save and connect** and keep USB connected. Touch tests the connection before saving and restarting. If the test fails, Touch tries to reconnect to its previous network.
+
+**Settings saved** means Touch has stored the Wi-Fi settings. **Online** means YangCi has received a fresh response from the selected screen after restart. YangCi checks the device ID first, then uses the IP address reported over USB if the ID is unavailable. If both are missing, check the connection on Touch itself.
+
+YangCi searches up to four times and stops at the first matching reply. Cached entries cannot confirm a new connection. If Touch takes longer to start, leave YangCi running. The status updates automatically when the screen registers, without another save. If Touch stays offline, check that both devices share a LAN and that the router allows them to communicate. The computer can use Ethernet.
+
+#### Wallpaper library and other Touch settings
+
 Scroll down to the wallpaper library to preview wallpapers, reorder the playlist, or schedule daily changes.
 
 ![Touch wallpaper library, playlist, and daily wallpaper schedule](docs/images/yangci-desktop-touch-wallpapers.jpg)
 
 | Feature | What it does |
 | --- | --- |
-| Device setup | Identify Touch over USB, prepare Bluetooth and connect through BLE; optionally scan and configure 2.4 GHz Wi-Fi over USB for automatic LAN discovery. |
+| Device setup | For BLE, select **Prepare Bluetooth** over USB, then **Connect Bluetooth**. For Wi-Fi, follow the steps above. |
 | Still / video wallpaper | Preview the 480×480 crop, adjust its horizontal/vertical position and 1–3× zoom, then save to a local library of up to 100 wallpapers. Preview, display, or delete saved items. Desktop converts up to the first 10 seconds of video at 480×480 and about 6 fps. Reimport older videos to apply these settings. Packages can be up to 24 MB on a TF card and must stay under 3 MB on internal storage. |
 | Playlists / scheduled changes | Reorder selected wallpapers, rotate sequentially or randomly at 1-minute to 24-hour intervals, and configure up to 24 daily changes to specific wallpapers. Save settings to apply them. After LAN sync, Touch can rotate the playlist offline from a TF card. Daily schedules run on Desktop. Existing wallpapers migrate automatically. |
 | Idle wallpaper | Enter wallpaper after 1, 5, 10, or 30 idle minutes, or disable automatic entry. Tap the wallpaper to return. |

@@ -455,9 +455,11 @@ if (hasInstanceLock) void app.whenReady().then(async () => {
   ipcMain.handle("device:discover-lan", () => touchFollowMode ? [] : lan.discover())
   ipcMain.handle("device:list-lan", () => touchFollowMode ? [] : lan.devices())
   ipcMain.handle("device:verify-usb", (_event, devicePath: string) => { requireTouchControl(); return devices.verifyUsb(devicePath) })
-  ipcMain.handle("device:scan-wifi", (_event, devicePath: string) => { requireTouchControl(); return devices.scanWifi(devicePath) })
-  ipcMain.handle("device:configure-wifi", (_event, input: { path: string; ssid: string; password: string }) =>
-    (requireTouchControl(), devices.configureWifi(input.path, input.ssid, input.password)))
+  ipcMain.handle("device:scan-wifi", (_event, devicePath: string, serialNumber?: string) => { requireTouchControl(); return devices.scanWifi(devicePath, serialNumber) })
+  ipcMain.handle("device:configure-wifi", (_event, input: { path: string; ssid: string; password: string; serialNumber?: string }) => {
+    requireTouchControl()
+    return devices.configureWifi(input.path, input.ssid, input.password, input.serialNumber)
+  })
   ipcMain.handle("device:prepare-ble", (_event, devicePath: string) => { requireTouchControl(); return devices.prepareBle(devicePath) })
   ipcMain.handle("device:select-firmware", async (event) => {
     const options: OpenDialogOptions = {

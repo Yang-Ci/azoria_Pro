@@ -93,9 +93,9 @@ const api: DesktopApi = {
     discoverLan: () => ipcRenderer.invoke("device:discover-lan"),
     listLan: () => ipcRenderer.invoke("device:list-lan"),
     verifyUsb: (path: string) => ipcRenderer.invoke("device:verify-usb", path),
-    scanWifi: (path: string) => ipcRenderer.invoke("device:scan-wifi", path),
-    configureWifi: (path: string, ssid: string, password: string) =>
-      ipcRenderer.invoke("device:configure-wifi", { path, ssid, password }),
+    scanWifi: (path: string, serialNumber?: string) => ipcRenderer.invoke("device:scan-wifi", path, serialNumber),
+    configureWifi: (path: string, ssid: string, password: string, serialNumber?: string) =>
+      ipcRenderer.invoke("device:configure-wifi", { path, ssid, password, serialNumber }),
     prepareBle: (path: string) => ipcRenderer.invoke("device:prepare-ble", path),
     selectFirmware: () => ipcRenderer.invoke("device:select-firmware"),
     flash: (path: string, firmwarePath: string, expectedSha256: string) =>
