@@ -6,6 +6,7 @@
 #include <time.h>
 
 #include "features/display_control/screen.h"
+#include "features/display_control/navigation.h"
 #include "ui/assets/app_fonts.h"
 
 namespace DisplayControl::UsageView {
@@ -35,7 +36,6 @@ bool modal_open = false;
 bool pro_style = false;
 int32_t modal_level = 0;
 int32_t tab_levels[2] = {0, 0};
-lv_style_transition_dsc_t press_transition;
 lv_color_filter_dsc_t press_filter;
 struct Meter {
   lv_obj_t **segments;
@@ -61,20 +61,7 @@ void updateTextColor(lv_obj_t *label, lv_color_t ink) {
   if (lv_obj_get_style_text_color(label, 0).full != ink.full) lv_obj_set_style_text_color(label, ink, 0);
 }
 
-void animate(void *target, lv_anim_exec_xcb_t callback, int32_t from, int32_t to,
-             uint32_t duration, uint32_t delay = 0, lv_anim_ready_cb_t ready = nullptr) {
-  lv_anim_del(target, callback);
-  lv_anim_t animation;
-  lv_anim_init(&animation);
-  lv_anim_set_var(&animation, target);
-  lv_anim_set_exec_cb(&animation, callback);
-  lv_anim_set_values(&animation, from, to);
-  lv_anim_set_time(&animation, duration);
-  lv_anim_set_delay(&animation, delay);
-  lv_anim_set_path_cb(&animation, lv_anim_path_ease_out);
-  lv_anim_set_ready_cb(&animation, ready);
-  lv_anim_start(&animation);
-}
+using Motion::animate;
 
 lv_color_t brighten(const lv_color_filter_dsc_t *, lv_color_t ink, lv_opa_t opacity) {
   return lv_color_mix(color(kWhite), ink, opacity);
@@ -84,8 +71,7 @@ void pressFeedback(lv_obj_t *button) {
   lv_obj_set_style_color_filter_dsc(button, &press_filter, 0);
   lv_obj_set_style_color_filter_opa(button, LV_OPA_TRANSP, 0);
   lv_obj_set_style_color_filter_opa(button, 30, LV_STATE_PRESSED);
-  lv_obj_set_style_transition(button, &press_transition, 0);
-  lv_obj_set_style_transition(button, &press_transition, LV_STATE_PRESSED);
+  Motion::pressFeedback(button);
 }
 
 void paintSegments(Meter &meter, int32_t level, int first, int end) {
@@ -289,6 +275,7 @@ void choosePage(uint8_t selected, bool smooth = true) {
   finishMeter(secondary_meter);
   page = selected;
   lv_label_set_text(title, page ? "API" : "CODEX");
+  if (transition) Motion::reveal(title);
   if (page) lv_obj_add_flag(primary_plan, LV_OBJ_FLAG_HIDDEN);
   else lv_obj_clear_flag(primary_plan, LV_OBJ_FLAG_HIDDEN);
   lv_obj_add_flag(page ? codex_page : api_page, LV_OBJ_FLAG_HIDDEN);
@@ -319,7 +306,6 @@ void pageGesture(lv_event_t *) {
   }
 }
 
-void backClicked(lv_event_t *) { hide(); noteInteraction(); }
 
 void cycleProvider(lv_event_t *) {
   if (current.provider_count < 2) return;
@@ -443,8 +429,6 @@ void bubbleGestures(lv_obj_t *object) {
 }  // namespace
 
 void create(lv_obj_t *parent) {
-  static const lv_style_prop_t press_properties[] = {LV_STYLE_COLOR_FILTER_OPA, LV_STYLE_PROP_INV};
-  lv_style_transition_dsc_init(&press_transition, press_properties, lv_anim_path_ease_out, 100, 0, nullptr);
   lv_color_filter_dsc_init(&press_filter, brighten);
   view = lv_obj_create(parent); flat(view, 0, 0, 480, 480);
   lv_obj_add_flag(view, LV_OBJ_FLAG_HIDDEN);
@@ -452,7 +436,7 @@ void create(lv_obj_t *parent) {
   lv_obj_t *back = lv_btn_create(view); flat(back, 16, 10, 48, 44);
   lv_obj_set_ext_click_area(back, 16);
   pressFeedback(back);
-  lv_obj_add_event_cb(back, backClicked, LV_EVENT_CLICKED, nullptr);
+  lv_obj_add_event_cb(back, Navigation::back, LV_EVENT_CLICKED, nullptr);
   lv_obj_t *back_label = text(back, LV_SYMBOL_LEFT, 0, 0, &lv_font_montserrat_22); lv_obj_center(back_label);
   title = text(view, "CODEX", 0, 18, &lv_font_montserrat_28); centerText(title, 18);
   lv_obj_set_style_text_letter_space(title, 3, 0);
@@ -493,14 +477,20 @@ void show(uint8_t selected_page) {
   if (!view) return;
   const bool opening = !active();
   choosePage(selected_page == 1 ? 1 : 0, false);
-  if (opening) entrance_pending = true;
+  if (opening) {
+    entrance_pending = true;
+    if (page) Motion::reveal(title);
+  }
   lv_obj_clear_flag(view, LV_OBJ_FLAG_HIDDEN); lv_obj_move_foreground(view);
+  if (opening) Navigation::enter(view, hide, modal);
 }
 
 void hide() {
+  Navigation::remove(view);
   if (!active()) return;
   lv_obj_add_flag(view, LV_OBJ_FLAG_HIDDEN);
   entrance_pending = false;
+  Motion::settle(title);
   settlePages();
   finishMeter(primary_meter);
   finishMeter(secondary_meter);

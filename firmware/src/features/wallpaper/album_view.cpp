@@ -1,5 +1,6 @@
 #include "features/wallpaper/album_view.h"
 #include "ui/album_controls.h"
+#include "features/display_control/navigation.h"
 
 namespace Wallpaper::AlbumView {
 namespace {
@@ -35,7 +36,7 @@ void build(lv_obj_t *parent) {
   lv_obj_set_style_bg_color(panel, lv_color_hex(background), 0);
   lv_obj_set_style_bg_opa(panel, LV_OPA_COVER, 0);
   lv_obj_set_pos(label(panel, "动态相册", &azoria_font_zh_28, ink), 24, 24);
-  button(panel, LV_SYMBOL_LEFT, 365, 16, 92, 50, [](lv_event_t *) { resumeAlbumPlayback(); }, &lv_font_montserrat_18);
+  button(panel, LV_SYMBOL_LEFT, 365, 16, 92, 50, DisplayControl::Navigation::back, &lv_font_montserrat_18);
   for (int i = 0; i < 2; ++i) {
     cards[i] = box(panel, 20 + i * 226, 96, 214, 220);
     lv_obj_set_style_opa(cards[i], LV_OPA_60, LV_STATE_PRESSED);
@@ -62,6 +63,7 @@ bool visible() { return panel && !lv_obj_has_flag(panel, LV_OBJ_FLAG_HIDDEN); }
 bool show(lv_obj_t *parent, int requested) {
   AlbumPage next;
   if (!readAlbumPage(requested, next)) return false;
+  const bool opening = !visible();
   if (!panel) build(parent);
   for (auto &tile : page.tiles) lv_img_cache_invalidate_src(&tile.preview);
   page = std::move(next);
@@ -91,8 +93,13 @@ bool show(lv_obj_t *parent, int requested) {
   else lv_obj_clear_flag(forward, LV_OBJ_FLAG_HIDDEN);
   lv_obj_clear_flag(panel, LV_OBJ_FLAG_HIDDEN);
   lv_obj_move_foreground(panel);
+  if (opening) DisplayControl::Navigation::enter(panel, resumeAlbumPlayback, nullptr, true);
   Serial.printf("WALLPAPER_ALBUM,picker=1,first=%d,count=%d,pinned=%d\n", page.first, page.count, page.pinned);
   return true;
 }
-void hide() { if (panel) lv_obj_add_flag(panel, LV_OBJ_FLAG_HIDDEN); }
+void hide() {
+  if (!panel) return;
+  DisplayControl::Navigation::remove(panel);
+  lv_obj_add_flag(panel, LV_OBJ_FLAG_HIDDEN);
+}
 }  // namespace Wallpaper::AlbumView

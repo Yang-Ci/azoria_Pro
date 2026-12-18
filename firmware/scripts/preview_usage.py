@@ -10,6 +10,7 @@ import os
 import shutil
 import subprocess
 from PIL import Image
+from compact_fonts import font_source
 
 root = Path(__file__).resolve().parents[2]
 parser = argparse.ArgumentParser()
@@ -306,7 +307,7 @@ int main() {
 }
 ''', encoding="utf-8")
 
-flags = ["-O1", "-DLV_CONF_SKIP", "-DLV_COLOR_DEPTH=16", "-DLV_COLOR_16_SWAP=0", "-DLV_MEM_CUSTOM=1", "-DLV_FONT_FMT_TXT_LARGE=1", "-DLV_USE_FONT_COMPRESSED=1"]
+flags = ["-O1", "-DLV_CONF_SKIP", "-DLV_COLOR_DEPTH=16", "-DLV_COLOR_16_SWAP=0", "-DLV_MEM_CUSTOM=1", "-DLV_FONT_FMT_TXT_LARGE=0", "-DLV_USE_FONT_COMPRESSED=1"]
 flags += [f"-DLV_FONT_MONTSERRAT_{size}=1" for size in [14, 16, 18, 22, 28, 36, 48]]
 flags += ["-I", str(lvgl), "-I", str(build), "-I", str(root / "firmware/src")]
 sources = list((lvgl / "src").rglob("*.c"))
@@ -316,7 +317,8 @@ sources += [root / "firmware/src/features/display_control/usage_view.cpp", build
 
 def compile_one(pair):
     index, source = pair
-    target = build / f"part-{index}.o"
+    source = font_source(source, build)
+    target = build / f"compact-part-{index}.o"
     if not target.exists() or target.stat().st_mtime < source.stat().st_mtime or source.suffix == ".cpp":
         command = [args.cxx if source.suffix == ".cpp" else args.gcc] + flags
         if source.suffix == ".cpp": command += ["-std=c++17"]

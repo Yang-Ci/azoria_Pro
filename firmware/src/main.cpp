@@ -5,9 +5,11 @@
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 #include <lvgl.h>
+#include <new>
 #include <time.h>
 
 #include "features/display_control/screen.h"
+#include "features/display_control/navigation.h"
 #include "features/display_control/power_view.h"
 #include "features/display_control/service.h"
 #include "features/wallpaper/wallpaper.h"
@@ -30,12 +32,20 @@ constexpr uint32_t kDrawRows = 16;
 constexpr uint32_t kBufferPixels = kWidth * kDrawRows;
 lv_disp_draw_buf_t draw_buffer;
 lv_color_t *draw_pixels = nullptr;
-lv_area_t pending_flush_area{};
-bool flush_area_pending = false;
 uint32_t ui_copy_us = 0, ui_sync_us = 0, ui_wait_us = 0;
 constexpr DisplayPixels::Area kPowerViewport{0, 82, 479, 479};
 bool ui_scroll_reused = false, idle_viewport_stale = false;
 bool last_frame_power = false;
+bool slide_reused = false, slide_stale = false;
+int slide_shared_columns = 0;
+lv_obj_t *last_view = nullptr;
+uint32_t slide_frames = 0, slide_saved_pixels = 0, slide_max_ms = 0, slide_copy_us = 0;
+uint32_t slide_wait_us = 0, slide_elapsed_ms = 0, slide_flat_pixels = 0;
+DisplayPixels::SolidTiles solid_tiles;
+DisplayPixels::PowerRows *power_rows = nullptr;
+bool power_rows_requested = false;
+bool tiles_ready = false;
+int last_offset = 0;
 int16_t last_power_scroll = 0;
 uint32_t last_power_visual_revision = 0;
 uint16_t last_power_rotation = 0, stale_viewport_rotation = 0;
@@ -130,21 +140,79 @@ void displayRenderStart(lv_disp_drv_t *) {
   auto *source = static_cast<const uint16_t *>(Board::currentFrameBuffer());
   auto *target = static_cast<uint16_t *>(Board::currentFrameBuffer() == Board::frameBuffer(0)
                                            ? Board::frameBuffer(1) : Board::frameBuffer(0));
+  const int offset = DisplayControl::Navigation::offset;
   const bool power = DisplayControl::PowerView::active();
+  // No internal RAM fallback: low PSRAM must leave RGB DMA and radio memory
+  // intact. Retry on the next page entry, never in a loop during a scroll.
+  const bool use_rows = power && !offset && !Wallpaper::active() &&
+                        (Board::rotation() == 0 || Board::rotation() == 180);
+  if (!use_rows || last_power_rotation != Board::rotation() ||
+      last_view != DisplayControl::Navigation::currentView()) {
+    if (power_rows) {
+      power_rows->~PowerRows();
+      free(power_rows);
+      power_rows = nullptr;
+    }
+    power_rows_requested = false;
+  }
+  if (use_rows && !power_rows_requested) {
+    power_rows_requested = true;
+    void *memory = heap_caps_malloc(sizeof(DisplayPixels::PowerRows), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (memory) power_rows = new (memory) DisplayPixels::PowerRows;
+  }
+  slide_reused = false;
+  if (last_view != DisplayControl::Navigation::currentView() || last_power_rotation != Board::rotation() ||
+      Wallpaper::active() || (offset && idle_viewport_stale)) {
+    solid_tiles.clear();
+    tiles_ready = false;
+  }
+  // LVGL merges overlapping invalidations before this callback, but keeps
+  // their old slots. Reversing direction often leaves two slots for one area.
+  bool single_area = display->inv_p && !display->inv_area_joined[0];
+  for (int i = 1; single_area && i < display->inv_p; ++i)
+    single_area = display->inv_area_joined[i];
+  // The foreground is opaque. During a back gesture hold its pixels stable
+  // while exposing the live page underneath. Never sample a rotated old frame.
+  if (source && target && offset > 0 && offset < 480 && offset != last_offset &&
+      last_view && last_view == DisplayControl::Navigation::currentView() &&
+      last_power_rotation == Board::rotation() && Board::currentFrameBufferRotation() == Board::rotation() &&
+      single_area) {
+    const uint32_t started = micros();
+    auto strip = DisplayPixels::slidePage(source, target, 480, last_offset, offset,
+                                          Board::rotation(), slide_shared_columns,
+                                          tiles_ready ? &solid_tiles : nullptr, &slide_flat_pixels);
+    ui_copy_us += micros() - started;
+    slide_saved_pixels += LV_MIN(slide_shared_columns, offset) * 480;
+    display->inv_areas[0] = {strip.x1, strip.y1, strip.x2, strip.y2};
+    slide_reused = true;
+    return;
+  }
+  if (slide_stale && source && target) {
+    const auto &first = display->inv_areas[0];
+    if (first.x1 != 0 || first.y1 != 0 || first.x2 != 479 || first.y2 != 479) {
+      const uint32_t started = micros();
+      DisplayPixels::syncArea(source, target, 480,
+          {static_cast<int16_t>(slide_shared_columns), 0, 479, 479}, last_power_rotation);
+      ui_sync_us += micros() - started;
+    }
+    slide_shared_columns = 0;
+    slide_stale = false;
+    idle_viewport_stale = false;
+  }
   const int16_t scroll = DisplayControl::PowerView::scrollOffset();
   const int delta = scroll - last_power_scroll;
-  const bool surface_unchanged = power && last_frame_power &&
+  const bool surface_unchanged = !offset && !last_offset && power && last_frame_power &&
       last_power_rotation == Board::rotation() &&
       last_power_visual_revision == DisplayControl::PowerView::visualRevision();
-  if (source && target && surface_unchanged && delta != 0 &&
-      display->inv_p == 1 && !display->inv_area_joined[0]) {
+  if (source && target && surface_unchanged && delta != 0 && single_area) {
     lv_area_t &area = display->inv_areas[0];
     // Scroll invalidation includes a small external margin. Header controls
     // have their own visual revision and therefore always use normal drawing.
     if (area.x1 == 0 && area.x2 == 479 && area.y1 >= 74 && area.y2 == 479) {
       const uint32_t started = micros();
       ui_scroll_reused = DisplayPixels::copyScrolledArea(
-          source, target, 480, kPowerViewport, delta, Board::rotation());
+          source, target, 480, kPowerViewport, delta, Board::rotation(),
+          tiles_ready ? &solid_tiles : nullptr, power_rows);
       ui_copy_us += micros() - started;
       if (ui_scroll_reused) {
         area = {0, static_cast<lv_coord_t>(delta > 0 ? 480 - delta : 82),
@@ -153,12 +221,27 @@ void displayRenderStart(lv_disp_drv_t *) {
       }
     }
   }
+  // A normal repaint ends the run. Its partial strips cannot describe the
+  // previous, translated frame, so rebuild only from newly verified pixels.
+  if (last_offset || offset || idle_viewport_stale) {
+    solid_tiles.clear();
+    tiles_ready = false;
+  }
   // A reused frame fully overwrites its viewport, so it needs no second copy
   // after presentation. Before the next normal partial redraw, reconcile the
   // idle viewport once. The visible framebuffer is never modified here.
   if (idle_viewport_stale && source && target) {
     const uint32_t started = micros();
-    DisplayPixels::syncArea(source, target, 480, kPowerViewport, stale_viewport_rotation);
+    const auto &area = display->inv_areas[0];
+    const bool redraw_viewport = single_area && area.x1 == 0 && area.x2 == 479 &&
+        area.y1 <= kPowerViewport.y1 && area.y2 == 479 && stale_viewport_rotation == Board::rotation();
+    if (!redraw_viewport) {
+      if (power_rows && stale_viewport_rotation == Board::rotation()) {
+        power_rows->move(source, target, DisplayPixels::panelArea(kPowerViewport, 480, Board::rotation()), 0);
+      } else {
+        DisplayPixels::syncArea(source, target, 480, kPowerViewport, stale_viewport_rotation);
+      }
+    }
     ui_sync_us += micros() - started;
     idle_viewport_stale = false;
   }
@@ -175,19 +258,24 @@ void displayFlush(lv_disp_drv_t *driver, const lv_area_t *area, lv_color_t *colo
     ESP.restart();
     return;
   }
+  // Keep sampling during long redraws, including the handoff from JPEG
+  // playback. Dispatch remains on the next LVGL input tick.
+  if (DisplayControl::Navigation::offset) TouchSamples::sampleDuringRender();
   const uint32_t copy_started = micros();
+  if (!slide_reused && !ui_scroll_reused && !DisplayControl::Navigation::offset &&
+      DisplayControl::Navigation::currentView() && !Wallpaper::active()) {
+    solid_tiles.observe(reinterpret_cast<const uint16_t *>(colors),
+                        {area->x1, area->y1, area->x2, area->y2});
+    tiles_ready = true;
+  }
   Board::copyDrawAreaToFrameBuffer(colors, target, area->x1, area->y1,
                                   area->x2, area->y2);
-  ui_copy_us += micros() - copy_started;
-  if (!flush_area_pending) {
-    pending_flush_area = *area;
-    flush_area_pending = true;
-  } else {
-    pending_flush_area.x1 = min(pending_flush_area.x1, area->x1);
-    pending_flush_area.y1 = min(pending_flush_area.y1, area->y1);
-    pending_flush_area.x2 = max(pending_flush_area.x2, area->x2);
-    pending_flush_area.y2 = max(pending_flush_area.y2, area->y2);
+  if (power_rows) {
+    const auto physical = DisplayPixels::panelArea({area->x1, area->y1, area->x2, area->y2},
+                                                    480, Board::rotation());
+    power_rows->observe(static_cast<const uint16_t *>(target), physical, ui_scroll_reused);
   }
+  ui_copy_us += micros() - copy_started;
   if (!lv_disp_flush_is_last(driver)) {
     lv_disp_flush_ready(driver);
     return;
@@ -195,28 +283,55 @@ void displayFlush(lv_disp_drv_t *driver, const lv_area_t *area, lv_color_t *colo
   const uint32_t wait_started = micros();
   if (!Board::presentFrameBuffer(target)) return;
   ui_wait_us += micros() - wait_started;
-  if (ui_scroll_reused) {
+  if (slide_reused) {
+    // After the swap both buffers agree through the smaller of their offsets.
+    slide_shared_columns = LV_MIN(last_offset, DisplayControl::Navigation::offset);
+    slide_stale = true;
+  } else if (ui_scroll_reused) {
     idle_viewport_stale = true;
     stale_viewport_rotation = Board::rotation();
   } else {
     const uint32_t sync_started = micros();
-    Board::syncFrameBufferArea(target, previous_frame_buffer,
-                               pending_flush_area.x1, pending_flush_area.y1,
-                               pending_flush_area.x2, pending_flush_area.y2);
+    // The joined LVGL regions are still valid until the last flush returns.
+    // Copying their bounding box also copied the gaps between distant labels.
+    const auto *display = lv_disp_get_default();
+    for (int i = 0; i < display->inv_p; ++i) {
+      if (display->inv_area_joined[i]) continue;
+      const auto &r = display->inv_areas[i];
+      Board::syncFrameBufferArea(target, previous_frame_buffer, r.x1, r.y1, r.x2, r.y2);
+    }
     ui_sync_us += micros() - sync_started;
   }
-  flush_area_pending = false;
   lv_disp_flush_ready(driver);
 }
 
 void displayMonitor(lv_disp_drv_t *, uint32_t elapsed_ms, uint32_t pixels) {
+  if (slide_reused) {
+    ++slide_frames;
+    slide_copy_us += ui_copy_us;
+    slide_wait_us += ui_wait_us;
+    slide_elapsed_ms += elapsed_ms;
+    slide_max_ms = LV_MAX(slide_max_ms, elapsed_ms);
+  } else if (slide_frames && !DisplayControl::Navigation::offset) {
+    Serial.printf("SLIDE,frames=%lu,max_ms=%lu,copy_us=%lu,saved_pixels=%lu,flat_pixels=%lu,wait_us=%lu,total_ms=%lu\n",
+                  static_cast<unsigned long>(slide_frames), static_cast<unsigned long>(slide_max_ms),
+                  static_cast<unsigned long>(slide_copy_us), static_cast<unsigned long>(slide_saved_pixels),
+                  static_cast<unsigned long>(slide_flat_pixels), static_cast<unsigned long>(slide_wait_us),
+                  static_cast<unsigned long>(slide_elapsed_ms));
+    slide_frames = slide_max_ms = slide_copy_us = slide_saved_pixels = 0;
+    slide_wait_us = slide_elapsed_ms = slide_flat_pixels = 0;
+  }
   if (DisplayControl::PowerView::scrollDiagnosticsActive() &&
       (ui_scroll_reused || pixels >= 480 * 80)) {
-    Serial.printf("POWER_FRAME,ms=%lu,pixels=%lu,copy_us=%lu,sync_us=%lu,wait_us=%lu,reuse=%u\n",
+    Serial.printf("POWER_FRAME,ms=%lu,pixels=%lu,copy_us=%lu,sync_us=%lu,wait_us=%lu,reuse=%u,skip_px=%lu,pattern_px=%lu\n",
                   static_cast<unsigned long>(elapsed_ms), static_cast<unsigned long>(pixels),
                   static_cast<unsigned long>(ui_copy_us), static_cast<unsigned long>(ui_sync_us),
-                  static_cast<unsigned long>(ui_wait_us), ui_scroll_reused ? 1 : 0);
+                  static_cast<unsigned long>(ui_wait_us), ui_scroll_reused ? 1 : 0,
+                  static_cast<unsigned long>(ui_scroll_reused && power_rows ? power_rows->skipped : 0),
+                  static_cast<unsigned long>(ui_scroll_reused && power_rows ? power_rows->from_pattern : 0));
   }
+  last_offset = DisplayControl::Navigation::offset;
+  last_view = DisplayControl::Navigation::currentView();
   last_frame_power = DisplayControl::PowerView::active();
   last_power_scroll = DisplayControl::PowerView::scrollOffset();
   last_power_visual_revision = DisplayControl::PowerView::visualRevision();
@@ -252,15 +367,14 @@ void logMemory(const char *stage) {
       static_cast<unsigned>(uxTaskGetStackHighWaterMark(nullptr)));
 }
 
-void touchRead(lv_indev_drv_t *, lv_indev_data_t *data) {
+void readContact(lv_indev_data_t *data) {
   static TouchContactFilter wake_filter;
   static bool wake_contact_consumed = false;
-  Board::TouchPoint point{};
   bool more = false;
-  const int count = TouchSamples::read(point, more);
+  const auto sample = TouchSamples::read(more);
   data->continue_reading = more;
   if (DisplayControl::screenSleeping()) {
-    if (wake_filter.update(count, point)) {
+    if (wake_filter.update(sample.count, sample.point, sample.sampled_at)) {
       DisplayControl::wakeScreenTemporarily();
       wake_contact_consumed = true;
     }
@@ -269,12 +383,12 @@ void touchRead(lv_indev_drv_t *, lv_indev_data_t *data) {
     return;
   }
   if (wake_contact_consumed) {
-    wake_contact_consumed = wake_filter.update(count, point);
+    wake_contact_consumed = wake_filter.update(sample.count, sample.point, sample.sampled_at);
     data->state = LV_INDEV_STATE_REL;
     return;
   }
   wake_filter.reset();
-  if (touch_filter.update(count, point)) {
+  if (touch_filter.update(sample.count, sample.point, sample.sampled_at)) {
     DisplayControl::noteInteraction();
     data->state = LV_INDEV_STATE_PR;
     data->point.x = touch_filter.point().x;
@@ -283,6 +397,14 @@ void touchRead(lv_indev_drv_t *, lv_indev_data_t *data) {
   }
 
   data->state = LV_INDEV_STATE_REL;
+}
+
+void touchRead(lv_indev_drv_t *, lv_indev_data_t *data) {
+  readContact(data);
+  const auto &start = touch_filter.origin();
+  DisplayControl::Navigation::contact(*data, {static_cast<lv_coord_t>(start.x),
+                                              static_cast<lv_coord_t>(start.y)},
+                                      touch_filter.releasedDurationMs());
 }
 
 void tick(void *) {
@@ -416,6 +538,7 @@ void setup() {
 }
 
 void loop() {
+  const uint32_t loop_started = millis();
   bleTransportLoop();
   lv_timer_handler();
   display_full_redraw_pending |= display_full_redraw_requested;
@@ -457,5 +580,6 @@ void loop() {
     logMemory("runtime");
     next_runtime_diagnostics = millis() + kRuntimeDiagnosticIntervalMs;
   }
-  delay(Wallpaper::directPresentation() ? 1 : 5);
+  const bool scrolled = ui_scroll_reused && millis() - loop_started >= 8;
+  delay((Wallpaper::directPresentation() || DisplayControl::Navigation::offset || scrolled) ? 1 : 5);
 }

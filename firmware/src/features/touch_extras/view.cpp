@@ -1,13 +1,15 @@
 #include "features/touch_extras/view.h"
 #include "features/touch_extras/store.h"
 #include "ui/album_controls.h"
+#include "features/display_control/navigation.h"
 #include <esp_heap_caps.h>
 
 namespace TouchExtras {
 namespace {
 enum class Page { Shelf, Memories, Pet };
 Page page;
-lv_obj_t *panel, *art, *status;
+lv_obj_t *shelf, *details, *panel, *art, *status;
+namespace Navigation = DisplayControl::Navigation;
 lv_img_dsc_t graphic{};
 uint16_t *bitmap;
 const uint8_t *poses;
@@ -38,9 +40,12 @@ void shelfEntry(const char *name, const char *symbol, int y, lv_event_cb_t click
   icon(LV_SYMBOL_RIGHT, LV_ALIGN_RIGHT_MID, -7, secondary);
 }
 void draw(Page target);
-void back(lv_event_t *) {
-  if (page==Page::Shelf) lv_obj_add_flag(panel,LV_OBJ_FLAG_HIDDEN);
-  else draw(Page::Shelf);
+void back() {
+  lv_obj_add_flag(panel,LV_OBJ_FLAG_HIDDEN);
+  if (page != Page::Shelf) {
+    panel = shelf;
+    page = Page::Shelf;
+  }
 }
 void drawImage(int side,int zoom,int cx,int cy) {
   lv_img_cache_invalidate_src(&graphic);
@@ -53,13 +58,19 @@ void drawImage(int side,int zoom,int cx,int cy) {
   lv_obj_set_pos(art,cx-side/2,cy-side/2);
 }
 void draw(Page target) {
+  if (target != Page::Shelf && panel == shelf) {
+    panel = details;
+    lv_obj_clear_flag(panel, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_move_foreground(panel);
+    Navigation::enter(panel, back, nullptr, true);
+  }
   page=target;
   lv_obj_clean(panel);
   lv_img_cache_invalidate_src(&graphic);
   art=status=nullptr;
   const char *heading=page==Page::Shelf?"TF 卡":page==Page::Memories?"信息岛回忆":"像素宠物";
   text(heading,24,22,310,&azoria_font_zh_28,ink);
-  button(panel, LV_SYMBOL_LEFT, 364, 16, 92, 50, back, &lv_font_montserrat_18);
+  button(panel, LV_SYMBOL_LEFT, 364, 16, 92, 50, Navigation::back, &lv_font_montserrat_18);
   if (!available()) {text("插入 TF 卡后重启 Touch",24,185,430,&azoria_font_zh_28,secondary);return;}
   if (page==Page::Shelf) {
     shelfEntry("信息岛回忆相册", LV_SYMBOL_IMAGE, 112, [](lv_event_t *){current_card=0;draw(Page::Memories);});
@@ -103,12 +114,20 @@ void draw(Page target) {
 }  // namespace
 bool visible() {return panel && !lv_obj_has_flag(panel,LV_OBJ_FLAG_HIDDEN);}
 void show(lv_obj_t *parent) {
-  if (!panel) {
-    panel=lv_obj_create(parent);lv_obj_remove_style_all(panel);lv_obj_set_size(panel,480,480);
-    lv_obj_clear_flag(panel,LV_OBJ_FLAG_SCROLLABLE|LV_OBJ_FLAG_GESTURE_BUBBLE);
-    lv_obj_set_style_bg_opa(panel,LV_OPA_COVER,0);lv_obj_set_style_bg_color(panel,lv_color_hex(AlbumControls::background),0);
+  if (!shelf) {
+    for (auto **slot : {&shelf, &details}) {
+      auto *layer = *slot = lv_obj_create(parent);
+      lv_obj_add_flag(layer, LV_OBJ_FLAG_HIDDEN);
+      lv_obj_remove_style_all(layer);
+      lv_obj_set_size(layer, 480, 480);
+      lv_obj_clear_flag(layer, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_GESTURE_BUBBLE);
+      lv_obj_set_style_bg_opa(layer, LV_OPA_COVER, 0);
+      lv_obj_set_style_bg_color(layer, lv_color_hex(AlbumControls::background), 0);
+    }
   }
+  panel=shelf;
   lv_obj_clear_flag(panel,LV_OBJ_FLAG_HIDDEN);lv_obj_move_foreground(panel);
+  Navigation::enter(panel, back);
   draw(Page::Shelf);
   Serial.println("TOUCH_EXTRAS,opened=1");
 }

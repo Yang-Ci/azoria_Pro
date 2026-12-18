@@ -1,4 +1,5 @@
 #include "features/display_control/screen.h"
+#include "features/display_control/navigation.h"
 #include "features/display_control/input_icons.h"
 
 #include <Arduino.h>
@@ -42,7 +43,9 @@ lv_obj_t *mute_icon = nullptr;
 lv_obj_t *clock_label = nullptr;
 lv_obj_t *weekday_label = nullptr;
 lv_obj_t *date_label = nullptr;
-lv_obj_t *brightness_segments[40]{};
+constexpr int kBrightnessSegmentCount = 40;
+lv_obj_t *brightness_segments[kBrightnessSegmentCount]{};
+int lit_segments = 0;
 constexpr int kInputCount = 5;
 constexpr int kInputOrder[kInputCount] = {3, 1, 2, 0, 4};
 lv_obj_t *input_strip = nullptr;
@@ -84,6 +87,7 @@ lv_obj_t *music_particles = nullptr;
 uint16_t particle_phase = 0;
 lv_obj_t *music_empty_view = nullptr;
 lv_obj_t *music_empty_connection = nullptr;
+lv_obj_t *music_empty_heading = nullptr;
 lv_obj_t *music_play_label = nullptr;
 lv_obj_t *music_mode_label = nullptr;
 lv_obj_t *music_immersive_extra[4]{};
@@ -95,12 +99,18 @@ lv_obj_t *immersive_title = nullptr;
 constexpr size_t kMusicCoverBytes = 64 * 64 * 2;
 uint8_t *music_cover_pixels = nullptr;
 lv_img_dsc_t music_cover_descriptor{};
+lv_color_t *artwork_from = nullptr, *artwork_to = nullptr;
+lv_color_t accent_from{}, accent_to{}, current_accent{};
+lv_obj_t *track_tint = nullptr, *immersive_tint = nullptr;
+bool artwork_visible = false;
+uint32_t artwork_clear_due = 0;
 uint32_t shown_artwork_revision = UINT32_MAX;
 bool music_seeking = false;
 uint32_t music_seek_duration = 0;
 
 lv_obj_t *music_lyric_previous = nullptr;
 lv_obj_t *music_lyric_current = nullptr;
+int lyric_entry_offset = 0;
 lv_obj_t *music_lyric_next = nullptr;
 lv_obj_t *music_progress_bar = nullptr;
 lv_obj_t *music_elapsed_label = nullptr;
@@ -130,7 +140,6 @@ constexpr uint32_t kDragSendIntervalMs = 400;
 // previews if a particular display's hardware route is slower.
 constexpr uint32_t kBrightnessDragSendIntervalMs = 80;
 constexpr uint32_t kPostInteractionRedrawDelayMs = 2000;
-constexpr int kBrightnessSegmentCount = 40;
 constexpr uint32_t kLightAccent = 0xE8C58A;
 constexpr uint32_t kSoundAccent = 0xA9D2FF;
 constexpr const char *kInputValues[] = {
@@ -142,7 +151,7 @@ constexpr const char *kInputLabels[] = {
 constexpr int kInputButtonWidth = 108;
 constexpr int kInputButtonHeight = 98;
 constexpr int kInputStride = 116;
-constexpr int kInputStripWidth = 458;
+constexpr int kInputStripWidth = 3 * kInputStride + kInputButtonWidth;
 constexpr int kInputStripHeight = 109;
 constexpr int kInputTapSlop = 10;
 constexpr uint32_t kInputClickBlockMs = 250;
@@ -195,6 +204,7 @@ bool validRotation(uint16_t degrees) {
 void applyRotation(uint16_t degrees) {
   if (!validRotation(degrees) || Board::rotation() == degrees) return;
   if (!Board::setRotation(degrees)) return;
+  Navigation::reset();
   lv_obj_invalidate(lv_scr_act());
   Serial.printf("TOUCH_ROTATION=%u\n", degrees);
 }
@@ -290,13 +300,23 @@ void updateClock() {
   lv_label_set_text(date_label, date_text);
 }
 
-void updateBrightnessSegments(int value) {
-  int active_count = (value * kBrightnessSegmentCount + 99) / 100;
-  for (int index = 0; index < kBrightnessSegmentCount; ++index) {
-    if (!brightness_segments[index]) continue;
-    lv_obj_set_style_bg_color(
-        brightness_segments[index],
-        color(index < active_count ? 0xE1F4FF : 0x555555), 0);
+// Only touch segments crossed since the last frame. The numeric value and
+// slider always reflect the actual request, even while a remote update eases in.
+void paintBrightness(void *, int32_t count) {
+  for (int index = LV_MIN(lit_segments, count); index < LV_MAX(lit_segments, count); ++index) {
+    lv_obj_set_style_bg_color(brightness_segments[index],
+                              color(index < count ? 0xE1F4FF : 0x555555), 0);
+  }
+  lit_segments = count;
+}
+
+void updateBrightnessSegments(int value, bool smooth = false) {
+  const int count = (constrain(value, 0, 100) * kBrightnessSegmentCount + 99) / 100;
+  if (smooth && abs(count - lit_segments) > 1) {
+    Motion::animate(brightness_slider, paintBrightness, lit_segments, count, 160);
+  } else {
+    lv_anim_del(brightness_slider, paintBrightness);
+    paintBrightness(brightness_slider, count);
   }
 }
 
@@ -372,49 +392,50 @@ void styleAdjustmentSlider(lv_obj_t *slider, int width, uint32_t accent) {
   lv_obj_set_style_transition(slider, &transition, pressed_knob);
 }
 
-void adjustmentPanelMotion(void *target, int32_t progress) {
-  auto *panel = static_cast<lv_obj_t *>(target);
-  lv_obj_set_style_translate_y(panel, -18 * (255 - progress) / 255, 0);
-  lv_obj_set_style_opa(panel, progress, 0);
+constexpr int kPanelTop = 13;
+constexpr int kPanelHeight = 180;
+constexpr int kPanelHiddenY = -(kPanelTop + kPanelHeight);
+
+// Slide the opaque card as one surface. Blending its entire subtree would
+// allocate a temporary layer and mix the panel text with the page underneath.
+void adjustmentPanelMotion(void *target, int32_t y) {
+  lv_obj_set_style_translate_y(static_cast<lv_obj_t *>(target), y, 0);
 }
 
 void adjustmentPanelClosed(lv_anim_t *animation) {
   auto *panel = static_cast<lv_obj_t *>(animation->var);
   lv_obj_add_flag(panel, LV_OBJ_FLAG_HIDDEN);
-  adjustmentPanelMotion(panel, 255);
+  adjustmentPanelMotion(panel, 0);
 }
 
 void animateAdjustmentPanel(lv_obj_t *panel, bool opening) {
   if (!panel) return;
-  lv_anim_del(panel, adjustmentPanelMotion);
-  const int from = lv_obj_has_flag(panel, LV_OBJ_FLAG_HIDDEN) ? 0 : lv_obj_get_style_opa(panel, 0);
+  const bool hidden = lv_obj_has_flag(panel, LV_OBJ_FLAG_HIDDEN);
+  if (hidden && !opening) return;
+  const int from = hidden ? kPanelHiddenY : lv_obj_get_style_translate_y(panel, 0);
   if (opening) {
     lv_obj_clear_flag(panel, LV_OBJ_FLAG_HIDDEN);
     lv_obj_move_foreground(panel);
-  } else if (lv_obj_has_flag(panel, LV_OBJ_FLAG_HIDDEN)) return;
-  lv_anim_t animation;
-  lv_anim_init(&animation);
-  lv_anim_set_var(&animation, panel);
-  lv_anim_set_values(&animation, from, opening ? 255 : 0);
-  lv_anim_set_time(&animation, opening ? 180 : 130);
-  lv_anim_set_path_cb(&animation, lv_anim_path_ease_out);
-  lv_anim_set_exec_cb(&animation, adjustmentPanelMotion);
-  if (!opening) lv_anim_set_ready_cb(&animation, adjustmentPanelClosed);
-  lv_anim_start(&animation);
+  }
+  const int to = opening ? 0 : kPanelHiddenY;
+  // A reversal travels only the remaining distance, from the currently drawn frame.
+  const int duration = LV_MAX(60, abs(to - from) * (opening ? 190 : 150) / -kPanelHiddenY);
+  Motion::animate(panel, adjustmentPanelMotion, from, to, duration, 0,
+                  opening ? nullptr : adjustmentPanelClosed);
 }
 
 void hideAdjustmentPanel(lv_obj_t *panel) {
-  if (!panel) return;
+  if (!panel || lv_obj_has_flag(panel, LV_OBJ_FLAG_HIDDEN)) return;
   lv_anim_del(panel, adjustmentPanelMotion);
   lv_obj_add_flag(panel, LV_OBJ_FLAG_HIDDEN);
-  adjustmentPanelMotion(panel, 255);
+  adjustmentPanelMotion(panel, 0);
 }
 
 lv_obj_t *adjustmentPanel(lv_obj_t *parent, const char *title, const char *subtitle,
                           const lv_img_dsc_t *icon, uint32_t accent,
                           lv_obj_t **value, lv_obj_t **slider, lv_event_cb_t close_callback,
                           int minimum = 0, lv_obj_t **panel_icon = nullptr) {
-  lv_obj_t *panel = card(parent, 13, 13, 454, 180);
+  lv_obj_t *panel = card(parent, 13, kPanelTop, 454, kPanelHeight);
   lv_obj_set_style_bg_color(panel, color(0x151518), 0);
   lv_obj_set_style_border_width(panel, 1, 0);
   lv_obj_set_style_border_color(panel, lv_color_mix(color(accent), color(0x242428), 35), 0);
@@ -462,6 +483,7 @@ lv_obj_t *adjustmentPanel(lv_obj_t *parent, const char *title, const char *subti
   lv_obj_set_style_radius(close, LV_RADIUS_CIRCLE, 0);
   lv_obj_set_style_pad_all(close, 0, 0);
   disableScrolling(close);
+  Motion::pressFeedback(close);
   lv_obj_add_event_cb(close, close_callback, LV_EVENT_CLICKED, nullptr);
   lv_obj_t *close_label = staticLabel(close, LV_SYMBOL_CLOSE, 0, 0, &lv_font_montserrat_16, 0xB0B0B8);
   lv_obj_center(close_label);
@@ -507,10 +529,10 @@ int inputIndex(const char *value) {
 }
 
 void updateInputButtons(bool pending = false) {
+  const int selected_input = pending && pending_input >= 0 ? pending_input : active_input;
   for (int index = 0; index < kInputCount; ++index) {
     if (!input_buttons[index]) continue;
-    const int selected_input = pending && pending_input >= 0 ? pending_input : active_input;
-    bool selected = index == selected_input;
+    const bool selected = index == selected_input;
     lv_color_t button_color =
         color(selected ? 0xE1F4FF : 0x1D1D1D);
     lv_obj_set_style_bg_color(input_buttons[index], button_color, 0);
@@ -518,14 +540,9 @@ void updateInputButtons(bool pending = false) {
                               LV_STATE_DISABLED);
     lv_obj_set_style_bg_opa(input_buttons[index], LV_OPA_COVER,
                             LV_STATE_DISABLED);
-    lv_obj_set_style_border_width(
-        input_buttons[index],
-        pending && index == pending_input ? 2 : 0, 0);
-    lv_obj_set_style_border_width(
-        input_buttons[index],
-        pending && index == pending_input ? 2 : 0, LV_STATE_DISABLED);
-    lv_obj_set_style_border_color(input_buttons[index],
-                                  color(0xA5B4FC), 0);
+    // An inset outline never shifts the glyph and caption while waiting for ACK.
+    lv_obj_set_style_outline_width(input_buttons[index],
+                                   pending && index == pending_input ? 2 : 0, 0);
 
     lv_obj_t *caption = lv_obj_get_child(input_buttons[index],
                                          lv_obj_get_child_cnt(input_buttons[index]) - 1);
@@ -564,6 +581,7 @@ void updateMuteVisual() {
 
 void brightnessPressed(lv_event_t *) {
   brightness_dragging = true;
+  updateBrightnessSegments(lv_slider_get_value(brightness_slider));
   post_interaction_redraw_due = 0;
 }
 
@@ -744,7 +762,10 @@ void screenGesture(lv_event_t *) {
   lv_indev_t *input = lv_indev_get_act();
   if (!input) return;
   if (lv_indev_get_gesture_dir(input) != LV_DIR_BOTTOM) return;
-  if (backlight_panel && !lv_obj_has_flag(backlight_panel, LV_OBJ_FLAG_HIDDEN)) return;
+  if (backlight_panel && !lv_obj_has_flag(backlight_panel, LV_OBJ_FLAG_HIDDEN)) {
+    auto *motion = lv_anim_get(backlight_panel, adjustmentPanelMotion);
+    if (!motion || motion->end_value != kPanelHiddenY) return;
+  }
   navigation_tap_pending = false;
   showBacklightPanel();
   // Opening an overlay must consume the contact: LVGL otherwise emits CLICKED
@@ -798,7 +819,7 @@ String normalizeMusicText(const char *text) {
   for (size_t index = 0; text[index];) {
     const unsigned char first = static_cast<unsigned char>(text[index]);
     const unsigned char second = static_cast<unsigned char>(text[index + 1]);
-    const unsigned char third = static_cast<unsigned char>(text[index + 2]);
+    const unsigned char third = second ? static_cast<unsigned char>(text[index + 2]) : 0;
     if (first == 0xe2 && second == 0x80 &&
         (third == 0x98 || third == 0x99 || third == 0xb2)) {
       result += '\'';
@@ -821,7 +842,7 @@ String normalizeMusicText(const char *text) {
 }
 
 bool setMusicLabel(lv_obj_t *object, const char *text) {
-  if (!object || !text) return false;
+  if (!object || !text || !strcmp(lv_label_get_text(object), text)) return false;
   const String normalized = normalizeMusicText(text);
   if (strcmp(lv_label_get_text(object), normalized.c_str())) {
     lv_label_set_text(object, normalized.c_str());
@@ -830,35 +851,53 @@ bool setMusicLabel(lv_obj_t *object, const char *text) {
         object == music_immersive_current || object == music_immersive_next ||
         object == music_immersive_extra[0] || object == music_immersive_extra[1] ||
         object == music_immersive_extra[2] || object == music_immersive_extra[3];
-    if (lyric) lv_obj_center(object);
+    if (lyric) {
+      // Invalidation follows label bounds. Keep short lines narrow while
+      // preserving the full slot for wrapping, truncation and touch input.
+      const int slot_width = lv_obj_get_style_width(lv_obj_get_parent(object), 0);
+      const int text_width = lv_txt_get_width(normalized.c_str(), normalized.length(),
+          lv_obj_get_style_text_font(object, 0), 0, LV_TEXT_FLAG_NONE);
+      lv_obj_set_width(object, min(slot_width, text_width + 2));
+      lv_obj_center(object);
+    }
     return true;
   }
   return false;
 }
 
-void lyricLineAnimation(void *target, int32_t value) {
+// Keep the active line and its accent on the same clock. Fade the neighboring
+// lines in place so wrapped text remains inside its slot.
+void lyricMotion(void *target, int32_t progress) {
+  const bool immersive = target == music_immersive_current;
   auto *line = static_cast<lv_obj_t *>(target);
-  lv_obj_set_style_translate_y(line, (255 - value) * 12 / 255, 0);
-  lv_obj_set_style_text_opa(line, 104 + value * 151 / 255, 0);
+  const int offset = lyric_entry_offset * (255 - progress) / 255;
+  const lv_opa_t opacity = 180 + progress * 75 / 255;
+  lv_obj_set_style_translate_y(line, offset, 0);
+  lv_obj_set_style_text_opa(line, opacity, 0);
+  lv_obj_set_style_text_opa(immersive ? music_immersive_previous : music_lyric_previous, opacity, 0);
+  lv_obj_set_style_text_opa(immersive ? music_immersive_next : music_lyric_next, opacity, 0);
+  if (immersive) {
+    lv_obj_set_style_translate_y(music_immersive_indicator, offset, 0);
+    lv_obj_set_style_bg_opa(music_immersive_indicator, opacity, 0);
+  }
 }
 
-void lyricIndicatorAnimation(void *target, int32_t value) {
-  auto *indicator = static_cast<lv_obj_t *>(target);
-  lv_obj_set_style_translate_y(indicator, (255 - value) * 8 / 255, 0);
-  lv_obj_set_style_opa(indicator, 96 + value * 159 / 255, 0);
+void settleLyrics() {
+  for (auto *line : {music_lyric_current, music_immersive_current}) {
+    if (lv_anim_del(line, lyricMotion)) lyricMotion(line, 255);
+  }
 }
 
-void startLyricAnimation(lv_obj_t *object, lv_anim_exec_xcb_t callback) {
-  if (!object) return;
-  lv_anim_del(object, callback);
-  lv_anim_t animation;
-  lv_anim_init(&animation);
-  lv_anim_set_var(&animation, object);
-  lv_anim_set_values(&animation, 0, 255);
-  lv_anim_set_time(&animation, 180);
-  lv_anim_set_path_cb(&animation, lv_anim_path_ease_out);
-  lv_anim_set_exec_cb(&animation, callback);
-  lv_anim_start(&animation);
+void revealLyrics(bool switching_layout = false) {
+  const bool immersive = !lv_obj_has_flag(music_immersive_view, LV_OBJ_FLAG_HIDDEN);
+  auto *line = immersive ? music_immersive_current : music_lyric_current;
+  // Approach the new center from the old layout. Full-width lyrics can wrap
+  // to the slot edges, so only blend their text and leave the baseline fixed.
+  lyric_entry_offset = switching_layout ? (immersive ? -16 : 12) : 8;
+  if (lv_obj_get_style_width(line, 0) >= lv_obj_get_style_width(lv_obj_get_parent(line), 0)) {
+    lyric_entry_offset = 0;
+  }
+  Motion::animate(line, lyricMotion, 0, 255, 200);
 }
 
 void musicControlClicked(lv_event_t *event) {
@@ -910,9 +949,54 @@ void installMusicVolumeGesture(lv_obj_t *object) {
   }
 }
 
+// Only blend the cover and its title band. Both layouts read the same
+// RGB565 image, so a layout change or another skip can pick up mid-fade.
+void artworkMotion(void *, int32_t mix) {
+  auto *pixels = reinterpret_cast<lv_color_t *>(music_cover_pixels);
+  if (artwork_visible && artwork_to) {
+    if (mix == 255) memcpy(pixels, artwork_to, kMusicCoverBytes);
+    else if (mix) {
+      for (size_t i = 0; i < kMusicCoverBytes / sizeof(lv_color_t); ++i)
+        pixels[i] = lv_color_mix(artwork_to[i], artwork_from[i], mix);
+    }
+    lv_obj_invalidate(music_cover);
+    lv_obj_invalidate(immersive_cover);
+  }
+  current_accent = lv_color_mix(accent_to, accent_from, mix);
+  for (auto *band : {track_tint, immersive_tint}) {
+    const auto tint = lv_color_mix(current_accent, color(0x08090B), 40);
+    if (lv_obj_get_style_bg_color(band, 0).full != tint.full)
+      lv_obj_set_style_bg_color(band, tint, 0);
+  }
+  lv_obj_set_style_bg_color(music_immersive_indicator, current_accent, 0);
+}
+
+void settleArtwork() {
+  if (lv_anim_del(music_cover, artworkMotion)) artworkMotion(nullptr, 255);
+}
+
+lv_obj_t *createTrackTint(lv_obj_t *parent, int top) {
+  auto *band = lv_obj_create(parent);
+  lv_obj_remove_style_all(band);
+  lv_obj_set_pos(band, 12, top);
+  lv_obj_set_size(band, 456, 84);
+  lv_obj_clear_flag(band, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+  lv_obj_set_style_radius(band, 16, 0);
+  lv_obj_set_style_bg_opa(band, LV_OPA_COVER, 0);
+  lv_obj_set_style_bg_grad_color(band, lv_obj_get_style_bg_color(parent, 0), 0);
+  lv_obj_set_style_bg_grad_dir(band, LV_GRAD_DIR_HOR, 0);
+  return band;
+}
+
 void hideMusicView(lv_event_t *) {
-  if (!music_view) return;
+  if (!music_view_active) return;
+  Navigation::remove(music_view);
+  settleArtwork();
   hideMusicVolume();
+  settleLyrics();
+  Motion::settle(music_title);
+  Motion::settle(music_empty_heading);
+  Motion::settle(immersive_title);
   if (music_immersive_view) {
     lv_obj_add_flag(music_immersive_view, LV_OBJ_FLAG_HIDDEN);
   }
@@ -931,6 +1015,13 @@ void showMusicView(lv_event_t *) {
   music_view_active = true;
   lv_obj_clear_flag(music_view, LV_OBJ_FLAG_HIDDEN);
   lv_obj_move_foreground(music_view);
+  Navigation::enter(music_view, [] { hideMusicView(nullptr); }, music_volume_panel);
+  if (lv_obj_has_flag(music_empty_view, LV_OBJ_FLAG_HIDDEN)) {
+    Motion::reveal(music_title);
+    revealLyrics();
+  } else {
+    Motion::reveal(music_empty_heading);
+  }
   last_interaction_at = millis();
   scheduleFullRedraw();
 }
@@ -1025,6 +1116,7 @@ void createHomeNavigation() {
     lv_obj_set_style_border_width(button, 0, 0);
     lv_obj_set_style_shadow_width(button, 0, 0);
     lv_obj_set_style_pad_all(button, 0, 0);
+    Motion::pressFeedback(button);
     lv_obj_set_style_pad_column(button, 7, 0);
     lv_obj_set_flex_flow(button, LV_FLEX_FLOW_ROW);
     lv_obj_set_flex_align(button, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
@@ -1049,8 +1141,12 @@ void createHomeNavigation() {
 
 void hideImmersiveLyrics(lv_event_t *) {
   if (!music_immersive_view) return;
+  Navigation::remove(music_immersive_view);
   hideMusicVolume();
   lv_obj_add_flag(music_immersive_view, LV_OBJ_FLAG_HIDDEN);
+  Motion::settle(immersive_title);
+  settleLyrics();
+  revealLyrics(true);
   scheduleFullRedraw();
 }
 
@@ -1059,6 +1155,11 @@ void showImmersiveLyrics(lv_event_t *) {
   hideMusicVolume();
   lv_obj_clear_flag(music_immersive_view, LV_OBJ_FLAG_HIDDEN);
   lv_obj_move_foreground(music_immersive_view);
+  Navigation::enter(music_immersive_view, [] { hideImmersiveLyrics(nullptr); }, music_volume_panel, true);
+  Motion::settle(music_title);
+  settleLyrics();
+  Motion::reveal(immersive_title);
+  revealLyrics(true);
   last_interaction_at = millis();
   scheduleFullRedraw();
 }
@@ -1069,13 +1170,14 @@ lv_obj_t *musicButton(lv_obj_t *parent, int x, const char *text,
   lv_obj_set_pos(button, x - 31, 380);
   lv_obj_set_size(button, 62, 62);
   lv_obj_set_style_bg_opa(button, LV_OPA_TRANSP, 0);
-  lv_obj_set_style_bg_color(button, color(0x0A1A2E), LV_STATE_PRESSED);
+  lv_obj_set_style_bg_color(button, color(0x0A1A2E), 0);
   lv_obj_set_style_bg_opa(button, LV_OPA_COVER, LV_STATE_PRESSED);
   lv_obj_set_style_shadow_width(button, 0, 0);
   lv_obj_set_style_radius(button, 16, 0);
   lv_obj_set_style_border_width(button, 0, 0);
   lv_obj_set_style_pad_all(button, 0, 0);
   disableScrolling(button);
+  Motion::pressFeedback(button);
   if (action) lv_obj_add_event_cb(button, musicControlClicked, LV_EVENT_CLICKED,
                                   const_cast<char *>(action));
   else lv_obj_add_event_cb(button, [](lv_event_t *) { animateAdjustmentPanel(music_volume_panel, true); },
@@ -1133,6 +1235,7 @@ void musicSeekChanged(lv_event_t *event) {
   if (code == LV_EVENT_PRESSED) {
     RemoteState state = getRemoteState();
     music_seeking = state.music_can_seek && state.music_duration_ms > 0;
+    if (music_seeking) Navigation::tracking = false;
     music_seek_duration = state.music_duration_ms;
   }
   if (music_seeking && (code == LV_EVENT_VALUE_CHANGED || code == LV_EVENT_RELEASED)) {
@@ -1214,10 +1317,10 @@ void createMusicEmptyView() {
   auto *note = staticLabel(music_particles, LV_SYMBOL_AUDIO, 0, 0, &lv_font_montserrat_36, 0xBBE8E8);
   lv_obj_center(note);
 
-  lv_obj_t *heading = staticLabel(music_empty_view, "暂无音乐", 24, 324,
+  music_empty_heading = staticLabel(music_empty_view, "暂无音乐", 24, 324,
                                    &azoria_font_zh_28, 0xF6F1E9);
-  lv_obj_set_width(heading, 432);
-  lv_obj_set_style_text_align(heading, LV_TEXT_ALIGN_CENTER, 0);
+  lv_obj_set_width(music_empty_heading, 432);
+  lv_obj_set_style_text_align(music_empty_heading, LV_TEXT_ALIGN_CENTER, 0);
   lv_obj_t *hint = staticLabel(music_empty_view, "在电脑上播放音乐后自动同步", 24, 369,
                                 &azoria_font_zh_16, 0x92929C);
   lv_obj_set_width(hint, 432);
@@ -1230,15 +1333,21 @@ void createMusicEmptyView() {
 
 void updateMusicEmptyView(const RemoteState &state) {
   if (state.music_available) {
-    lv_obj_add_flag(music_empty_view, LV_OBJ_FLAG_HIDDEN);
+    if (!lv_obj_has_flag(music_empty_view, LV_OBJ_FLAG_HIDDEN)) {
+      lv_obj_add_flag(music_empty_view, LV_OBJ_FLAG_HIDDEN);
+      Motion::settle(music_empty_heading);
+      if (music_view_active) Motion::reveal(music_title);
+    }
     return;
   }
   if (lv_obj_has_flag(music_empty_view, LV_OBJ_FLAG_HIDDEN)) {
+    Navigation::remove(music_immersive_view);
     lv_obj_clear_flag(music_empty_view, LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_flag(music_immersive_view, LV_OBJ_FLAG_HIDDEN);
-    lv_anim_del(music_lyric_current, lyricLineAnimation);
-    lv_anim_del(music_immersive_current, lyricLineAnimation);
-    lv_anim_del(music_immersive_indicator, lyricIndicatorAnimation);
+    settleLyrics();
+    Motion::settle(music_title);
+    Motion::settle(immersive_title);
+    if (music_view_active) Motion::reveal(music_empty_heading);
   }
   setMusicLabel(music_empty_connection, state.online ? "电脑已连接" : "等待电脑连接");
 }
@@ -1247,6 +1356,7 @@ void createMusicView(lv_obj_t *parent) {
   music_view = lv_obj_create(parent);
   lv_obj_set_pos(music_view, 0, 0);
   lv_obj_set_size(music_view, 480, 480);
+  lv_obj_set_style_radius(music_view, 0, 0);
   lv_obj_set_style_bg_color(music_view, color(0x050505), 0);
   lv_obj_set_style_bg_opa(music_view, LV_OPA_COVER, 0);
   lv_obj_set_style_border_width(music_view, 0, 0);
@@ -1260,14 +1370,18 @@ void createMusicView(lv_obj_t *parent) {
   lv_obj_set_ext_click_area(back, 16);
   lv_obj_clear_flag(back, LV_OBJ_FLAG_SCROLLABLE);
   lv_obj_set_style_bg_opa(back, LV_OPA_TRANSP, 0);
+  lv_obj_set_style_bg_color(back, color(0x252929), 0);
+  lv_obj_set_style_bg_opa(back, LV_OPA_COVER, LV_STATE_PRESSED);
+  Motion::pressFeedback(back);
   lv_obj_set_style_border_width(back, 0, 0);
   lv_obj_set_style_shadow_width(back, 0, 0);
-  lv_obj_add_event_cb(back, hideMusicView, LV_EVENT_CLICKED, nullptr);
+  lv_obj_add_event_cb(back, Navigation::back, LV_EVENT_CLICKED, nullptr);
   lv_obj_t *back_label = staticLabel(back, LV_SYMBOL_LEFT, 0, 0,
                                     &lv_font_montserrat_18, 0xF6F1E9);
   lv_obj_center(back_label);
 
   createUiImage(music_view, &music_wordmark, 26, 18, color(0xF6F1E9));
+  track_tint = createTrackTint(music_view, 74);
   music_title = label(music_view, "暂无音乐", 114, 87, &azoria_font_zh_28);
   lv_obj_set_width(music_title, 338);
   lv_label_set_long_mode(music_title, LV_LABEL_LONG_SCROLL_CIRCULAR);
@@ -1326,6 +1440,7 @@ void createMusicView(lv_obj_t *parent) {
   music_immersive_view = lv_obj_create(music_view);
   lv_obj_set_pos(music_immersive_view, 0, 0);
   lv_obj_set_size(music_immersive_view, 480, 480);
+  lv_obj_set_style_radius(music_immersive_view, 0, 0);
   lv_obj_set_style_bg_color(music_immersive_view, color(0x000000), 0);
   lv_obj_set_style_bg_opa(music_immersive_view, LV_OPA_COVER, 0);
   lv_obj_set_style_border_width(music_immersive_view, 0, 0);
@@ -1356,6 +1471,7 @@ void createMusicView(lv_obj_t *parent) {
     lv_obj_set_height(line, 34);
     lv_label_set_long_mode(line, LV_LABEL_LONG_DOT);
   }
+  immersive_tint = createTrackTint(music_immersive_view, 8);
   immersive_title = label(music_immersive_view, "暂无音乐", 104, 39, &azoria_font_zh_16);
   lv_obj_set_width(immersive_title, 344);
   lv_label_set_long_mode(immersive_title, LV_LABEL_LONG_DOT);
@@ -1365,6 +1481,11 @@ void createMusicView(lv_obj_t *parent) {
   music_cover_pixels = static_cast<uint8_t *>(
       heap_caps_calloc(kMusicCoverBytes, 1,
                        MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+  if (music_cover_pixels) {
+    artwork_from = static_cast<lv_color_t *>(heap_caps_calloc(2, kMusicCoverBytes,
+                                         MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    if (artwork_from) artwork_to = artwork_from + kMusicCoverBytes / sizeof(lv_color_t);
+  }
   music_cover_descriptor.header.cf = LV_IMG_CF_TRUE_COLOR;
   music_cover_descriptor.header.w = 64;
   music_cover_descriptor.header.h = 64;
@@ -1401,7 +1522,7 @@ void createMusicView(lv_obj_t *parent) {
   lv_obj_set_style_border_width(immersive_exit, 0, 0);
   lv_obj_set_style_pad_all(immersive_exit, 0, 0);
   disableScrolling(immersive_exit);
-  lv_obj_add_event_cb(immersive_exit, hideImmersiveLyrics, LV_EVENT_CLICKED,
+  lv_obj_add_event_cb(immersive_exit, Navigation::back, LV_EVENT_CLICKED,
                       nullptr);
   createMusicEmptyView();
   lv_obj_move_foreground(back);
@@ -1460,7 +1581,13 @@ lv_obj_t *createInputButton(lv_obj_t *parent, int index, int slot) {
   lv_obj_set_style_radius(button, 12, 0);
   lv_obj_set_style_pad_all(button, 0, 0);
   disableScrolling(button);
+  lv_obj_clear_flag(button, LV_OBJ_FLAG_SCROLL_ON_FOCUS);
+  // A fast flick must still land on a complete row of four inputs.
+  if (slot * kInputStride > kPanelPageScrollX) lv_obj_clear_flag(button, LV_OBJ_FLAG_SNAPPABLE);
   lv_obj_set_ext_click_area(button, 3);
+  lv_obj_set_style_outline_color(button, color(0xA5B4FC), 0);
+  lv_obj_set_style_outline_pad(button, -2, 0);
+  Motion::pressFeedback(button);
   lv_obj_add_event_cb(
       button, inputPressed, LV_EVENT_PRESSED,
       reinterpret_cast<void *>(static_cast<intptr_t>(index)));
@@ -1539,6 +1666,8 @@ void openHomeWallpaper() {
 }
 
 void showScreen() {
+  Navigation::reset();
+  Navigation::depth = 0;
   navigation_press_target = nullptr;
   navigation_tap_pending = false;
   lv_obj_clean(lv_scr_act());
@@ -1559,6 +1688,9 @@ void showScreen() {
   lv_obj_set_style_border_width(music_open_button, 0, 0);
   lv_obj_set_style_pad_all(music_open_button, 0, 0);
   disableScrolling(music_open_button);
+  lv_obj_set_style_bg_color(music_open_button, color(0x252929), 0);
+  lv_obj_set_style_bg_opa(music_open_button, LV_OPA_COVER, LV_STATE_PRESSED);
+  Motion::pressFeedback(music_open_button);
   lv_obj_add_event_cb(music_open_button, showMusicView, LV_EVENT_CLICKED, nullptr);
   lv_obj_center(createUiImage(music_open_button, &music_wordmark, 0, 0, color(0xF6F1E9)));
   createHomeNavigation();
@@ -1639,6 +1771,7 @@ void showScreen() {
   lv_slider_set_range(volume_slider, 0, 100);
   lv_slider_set_value(volume_slider, 20, LV_ANIM_OFF);
   styleSlider(volume_slider, 340, 0xA9D2FF);
+  lv_obj_set_ext_click_area(volume_slider, 16);
   lv_obj_add_event_cb(
       volume_slider, volumePressed, LV_EVENT_PRESSED, nullptr);
   lv_obj_add_event_cb(
@@ -1656,6 +1789,7 @@ void showScreen() {
   lv_obj_set_style_radius(mute_button, 12, 0);
   lv_obj_set_style_pad_all(mute_button, 0, 0);
   disableScrolling(mute_button);
+  Motion::pressFeedback(mute_button);
   lv_obj_add_flag(mute_button, LV_OBJ_FLAG_GESTURE_BUBBLE);
   lv_obj_add_event_cb(mute_button, muteClicked, LV_EVENT_CLICKED, nullptr);
   mute_icon = createUiImage(mute_button, &icon_mute_24, 27, 26,
@@ -1674,6 +1808,7 @@ void showScreen() {
   lv_obj_set_style_radius(input_strip, 0, 0);
   lv_obj_set_style_pad_all(input_strip, 0, 0);
   lv_obj_set_scroll_dir(input_strip, LV_DIR_HOR);
+  lv_obj_set_scroll_snap_x(input_strip, LV_SCROLL_SNAP_START);
   lv_obj_set_scrollbar_mode(input_strip, LV_SCROLLBAR_MODE_OFF);
   lv_obj_clear_flag(input_strip, LV_OBJ_FLAG_SCROLL_CHAIN);
   lv_obj_add_flag(input_strip, LV_OBJ_FLAG_SCROLLABLE |
@@ -1696,6 +1831,7 @@ void showScreen() {
   PowerView::create(controls);
   updateInputButtons();
   updateMuteVisual();
+  lit_segments = 0;
   updateBrightnessSegments(50);
 
   controls_enabled = true;
@@ -1738,11 +1874,14 @@ void refresh() {
     UsageView::refresh(state);
     return;
   }
-  ComputerView::refresh(state);
-  PowerView::refresh(state);
-  // The opaque power overlay owns the screen. Catch up the home controls and
-  // clock after returning, instead of redrawing hidden content while scrolling.
-  if (PowerView::active()) return;
+  if (ComputerView::active()) {
+    ComputerView::refresh(state);
+    return;
+  }
+  if (PowerView::active()) {
+    PowerView::refresh(state);
+    return;
+  }
   if (music_view_active && !state.music_available &&
       lv_obj_has_flag(music_volume_panel, LV_OBJ_FLAG_HIDDEN)) {
     const uint16_t phase = (millis() / 80 % 120) * 3;
@@ -1751,7 +1890,7 @@ void refresh() {
       lv_obj_invalidate(music_particles);
     }
   }
-  if (static_cast<int32_t>(millis() - next_clock_update) >= 0) {
+  if (!music_view_active && static_cast<int32_t>(millis() - next_clock_update) >= 0) {
     updateClock();
     next_clock_update = millis() + 1000;
   }
@@ -1768,7 +1907,15 @@ void refresh() {
       !state.input_pending && reported_input >= 0 &&
       active_input != static_cast<uint16_t>(reported_input);
   bool enabled_needs_reconcile = controls_enabled != state.ready;
-  if (state.revision == shown_revision &&
+  // The transport clears the old cover before fetching the next one.
+  // Bridge a short gap, but never keep stale art indefinitely.
+  const bool artwork_changed = shown_artwork_revision != state.music_artwork_revision;
+  if (artwork_changed && !state.music_has_artwork && artwork_visible &&
+      music_view_active && state.music_available && !artwork_clear_due)
+    artwork_clear_due = millis() + 420;
+  const bool update_artwork = artwork_changed && (state.music_has_artwork || !state.music_available ||
+      !music_view_active || !artwork_clear_due || static_cast<int32_t>(millis() - artwork_clear_due) >= 0);
+  if (!update_artwork && state.revision == shown_revision &&
       !brightness_needs_reconcile && !volume_needs_reconcile &&
       !mute_needs_reconcile &&
       !input_needs_reconcile &&
@@ -1778,17 +1925,16 @@ void refresh() {
   shown_revision = state.revision;
   setControlsEnabled(state.ready);
 
-  lv_obj_set_style_bg_color(
-      status_dot,
-      color(!state.ready ? 0xF59E0B :
-            state.online ? 0x70FF00 : 0xEF4444),
-      0);
+  const lv_color_t status_color = color(!state.ready ? 0xF59E0B : state.online ? 0x70FF00 : 0xEF4444);
+  if (lv_obj_get_style_bg_color(status_dot, 0).full != status_color.full) {
+    lv_obj_set_style_bg_color(status_dot, status_color, 0);
+  }
 
   if (brightness_needs_reconcile) {
     lv_slider_set_value(
         brightness_slider, state.brightness, LV_ANIM_OFF);
     lv_label_set_text_fmt(brightness_value, "%d%%", state.brightness);
-    updateBrightnessSegments(state.brightness);
+    updateBrightnessSegments(state.brightness, !music_view_active);
   }
   if (volume_needs_reconcile) {
     updateVolumeVisual(state.volume);
@@ -1800,9 +1946,8 @@ void refresh() {
   if (input_needs_reconcile) {
     active_input = static_cast<uint16_t>(reported_input);
   }
-  if (!state.input_pending) {
-    pending_input = -1;
-  }
+  const bool pending_cleared = !state.input_pending && pending_input >= 0;
+  if (pending_cleared) pending_input = -1;
   for (int index = 0; index < 4; ++index) {
     const InputGlyph glyph = inputGlyph(state.input_icons[index]);
     if (lv_img_get_src(input_icons[index]) != glyph.image) {
@@ -1810,15 +1955,31 @@ void refresh() {
       lv_obj_set_pos(input_icons[index], glyph.x, glyph.y);
     }
   }
-  updateInputButtons(state.input_pending);
+  if (input_needs_reconcile || pending_cleared) updateInputButtons(state.input_pending);
 
-  if (shown_artwork_revision != state.music_artwork_revision) {
+  if (update_artwork) {
+    artwork_clear_due = 0;
     shown_artwork_revision = state.music_artwork_revision;
-    if (state.music_has_artwork && music_cover_pixels) {
-      copyMusicArtwork(music_cover_pixels, kMusicCoverBytes);
+    const bool show_artwork = state.music_has_artwork && music_cover_pixels;
+    const bool crossfade = show_artwork && music_view_active && state.music_available && artwork_to;
+    lv_anim_del(music_cover, artworkMotion);
+    if (show_artwork) {
+      if (artwork_to) {
+        if (artwork_visible) memcpy(artwork_from, music_cover_pixels, kMusicCoverBytes);
+        else {
+          memset(artwork_from, 0, kMusicCoverBytes);
+          memset(music_cover_pixels, 0, kMusicCoverBytes);
+        }
+      }
+      copyMusicArtwork(artwork_to ? reinterpret_cast<uint8_t *>(artwork_to) : music_cover_pixels,
+                       kMusicCoverBytes);
       lv_img_cache_invalidate_src(&music_cover_descriptor);
     }
-    const bool show_artwork = state.music_has_artwork && music_cover_pixels;
+    artwork_visible = show_artwork;
+    accent_from = current_accent;
+    accent_to = color(state.music_artwork_accent);
+    if (crossfade) Motion::animate(music_cover, artworkMotion, 0, 255, 320);
+    else artworkMotion(nullptr, 255);
     for (auto *cover : {music_cover, immersive_cover}) {
       if (show_artwork) lv_obj_clear_flag(cover, LV_OBJ_FLAG_HIDDEN);
       else lv_obj_add_flag(cover, LV_OBJ_FLAG_HIDDEN);
@@ -1829,7 +1990,7 @@ void refresh() {
       else lv_obj_clear_flag(placeholder, LV_OBJ_FLAG_HIDDEN);
     }
     const lv_color_t accent = color(state.music_artwork_accent);
-    lv_obj_set_style_bg_color(music_immersive_indicator, accent, 0);
+
     lv_obj_set_style_bg_color(music_volume_slider, accent, LV_PART_INDICATOR);
     lv_obj_set_style_border_color(music_volume_slider, accent, LV_PART_KNOB);
     lv_obj_set_style_shadow_color(music_volume_slider, accent, LV_PART_KNOB);
@@ -1847,8 +2008,10 @@ void refresh() {
     setMusicLabel(music_immersive_extra[i], state.music_available ? state.music_lyric_extra[i] : "");
   }
   setMusicLabel(immersive_title, state.music_available ? state.music_title : "暂无音乐");
-  setMusicLabel(music_title,
+  const bool title_changed = setMusicLabel(music_title,
                 state.music_available ? state.music_title : "暂无音乐");
+  if (title_changed && music_view_active && state.music_available)
+    Motion::reveal(lv_obj_has_flag(music_immersive_view, LV_OBJ_FLAG_HIDDEN) ? music_title : immersive_title);
   setMusicLabel(music_artist,
                 state.music_available ? state.music_artist
                                       : "打开播放器后自动同步");
@@ -1868,17 +2031,8 @@ void refresh() {
                     : (state.music_available ? "暂无同步歌词" : "等待歌词"));
   setMusicLabel(music_immersive_next,
                 state.music_available ? state.music_lyric_next : "");
-  if (state.music_available && (regular_lyric_changed || immersive_lyric_changed) &&
-      !lv_obj_has_flag(music_view, LV_OBJ_FLAG_HIDDEN)) {
-    const bool immersive =
-        !lv_obj_has_flag(music_immersive_view, LV_OBJ_FLAG_HIDDEN);
-    startLyricAnimation(immersive ? music_immersive_current
-                                  : music_lyric_current,
-                        lyricLineAnimation);
-    if (immersive) {
-      startLyricAnimation(music_immersive_indicator,
-                          lyricIndicatorAnimation);
-    }
+  if (music_view_active && state.music_available && (regular_lyric_changed || immersive_lyric_changed)) {
+    revealLyrics();
   }
   setMusicLabel(music_play_label,
                 state.music_playing ? LV_SYMBOL_PAUSE
@@ -1905,21 +2059,22 @@ void refresh() {
                      LV_ANIM_OFF);
   }
   for (lv_obj_t *button : music_buttons) {
-    if (!button) continue;
+    const bool visible = !lv_obj_has_flag(button, LV_OBJ_FLAG_HIDDEN);
+    if (visible == state.music_available) continue;
     if (state.music_available) lv_obj_clear_flag(button, LV_OBJ_FLAG_HIDDEN);
     else lv_obj_add_flag(button, LV_OBJ_FLAG_HIDDEN);
   }
 
   const char *message = state.input_pending ? "正在切换信号源" : localizedMessage(state.message);
-  if (footer_text) lv_obj_set_style_text_color(footer_text, color(state.input_pending ? 0xFFC166 : 0xFF6B6B), 0);
   if (footer_text && strcmp(lv_label_get_text(footer_text), message)) {
+    lv_obj_set_style_text_color(footer_text, color(state.input_pending ? 0xFFC166 : 0xFF6B6B), 0);
     lv_label_set_text(footer_text, message);
     lv_obj_align(footer_text, LV_ALIGN_TOP_RIGHT, -16, 141);
   }
 }
 
 bool takeFullRedrawRequest() {
-  if (UsageView::active() || PowerView::active() || post_interaction_redraw_due == 0 ||
+  if (UsageView::active() || ComputerView::active() || PowerView::active() || post_interaction_redraw_due == 0 ||
       brightness_dragging || volume_dragging ||
       static_cast<int32_t>(millis() - post_interaction_redraw_due) < 0) {
     return false;

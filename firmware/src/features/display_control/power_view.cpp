@@ -1,5 +1,6 @@
 #include "features/display_control/power_view.h"
 #include "features/display_control/screen.h"
+#include "features/display_control/navigation.h"
 #include "ui/assets/app_fonts.h"
 
 namespace DisplayControl::PowerView {
@@ -14,8 +15,10 @@ constexpr uint32_t kGreen = 0x35D07F;
 constexpr uint32_t kAmber = 0xFFC166;
 
 uint32_t visual_revision = 0;
+int32_t link_level = 0;
+bool link_enabled = false;
 
-lv_obj_t *view, *status, *status_dot, *battery, *battery_state, *battery_bar;
+lv_obj_t *view, *heading, *status, *status_dot, *battery, *battery_state, *battery_bar;
 lv_obj_t *mode, *screens, *off_button, *on_button, *link_button, *link_track, *link_knob, *timer_text;
 lv_obj_t *content, *bluetooth_name, *bluetooth_level, *bluetooth_bar, *bluetooth_page, *previous_device, *next_device;
 
@@ -112,11 +115,20 @@ void setHidden(lv_obj_t *object, bool hidden) {
   else lv_obj_clear_flag(object, LV_OBJ_FLAG_HIDDEN);
 }
 
+void linkMotion(void *, int32_t level) {
+  if (link_level == level) return;
+  link_level = level;
+  // Invalidate the scroll cache whenever the switch moves inside its viewport.
+  ++visual_revision;
+  lv_obj_set_x(link_knob, 4 + 26 * level / 255);
+  lv_obj_set_style_bg_color(link_track, lv_color_mix(lv_color_hex(kAccent), lv_color_hex(kBorder), level), 0);
+  lv_obj_set_style_bg_color(link_knob, lv_color_mix(lv_color_hex(kBackground), lv_color_hex(kText), level), 0);
+}
+
 void diagnosticScroll(void *object, int32_t y) {
   lv_obj_scroll_to_y(static_cast<lv_obj_t *>(object), y, LV_ANIM_OFF);
 }
 
-void back(lv_event_t *) { hide(); }
 
 void command(lv_event_t *event) {
   const char *action = static_cast<const char *>(lv_event_get_user_data(event));
@@ -161,7 +173,7 @@ void create(lv_obj_t *parent) {
   view = box(parent, 0, 0, 480, 480, kBackground, 0);
   lv_obj_add_flag(view, LV_OBJ_FLAG_CLICKABLE);
   lv_obj_clear_flag(view, LV_OBJ_FLAG_GESTURE_BUBBLE);
-  text(view, "电源管理", 20, 17, &azoria_font_zh_28);
+  heading = text(view, "电源管理", 20, 17, &azoria_font_zh_28);
   status_dot = box(view, 21, 63, 6, 6, kMuted, LV_RADIUS_CIRCLE);
   status = text(view, "等待桌面端连接", 35, 55, &azoria_font_zh_16, kMuted);
   text(view, "上滑查看更多", 300, 55, &azoria_font_zh_16, kMuted);
@@ -171,7 +183,7 @@ void create(lv_obj_t *parent) {
   // target. Retain the contact if a finger drifts outside before release.
   lv_obj_set_ext_click_area(back_button, 16);
   lv_obj_add_flag(back_button, LV_OBJ_FLAG_PRESS_LOCK);
-  lv_obj_add_event_cb(back_button, back, LV_EVENT_CLICKED, nullptr);
+  lv_obj_add_event_cb(back_button, Navigation::back, LV_EVENT_CLICKED, nullptr);
   lv_obj_center(text(back_button, LV_SYMBOL_LEFT, 0, 0, &lv_font_montserrat_18));
 
   content = box(view, 0, 82, 480, 398, kBackground, 0);
@@ -244,6 +256,8 @@ void create(lv_obj_t *parent) {
   outline(link_button);
   text(link_button, "与 Touch 定时息屏联动", 16, 14);
   link_track = box(link_button, 368, 12, 56, 30, kBorder, LV_RADIUS_CIRCLE);
+  link_level = 0;
+  link_enabled = false;
   link_knob = box(link_track, 4, 4, 22, 22, kText, LV_RADIUS_CIRCLE);
   lv_obj_add_event_cb(link_button, toggleLink, LV_EVENT_CLICKED, nullptr);
   timer_text = text(link_button, "请在桌面端开启定时息屏", 16, 52, &azoria_font_zh_16, kMuted);
@@ -256,14 +270,22 @@ void show() {
   noteInteraction();
   lv_obj_clear_flag(view, LV_OBJ_FLAG_HIDDEN);
   lv_obj_move_foreground(view);
+  Navigation::enter(view, hide);
+  Motion::reveal(heading);
   lv_obj_scroll_to_y(content, 0, LV_ANIM_OFF);
   refresh(getRemoteState());
 }
 
 void hide() {
+  Navigation::remove(view);
   if (content) lv_anim_del(content, diagnosticScroll);
   setPowerViewActive(false);
-  if (view) lv_obj_add_flag(view, LV_OBJ_FLAG_HIDDEN);
+  if (view) {
+    lv_obj_add_flag(view, LV_OBJ_FLAG_HIDDEN);
+    Motion::settle(heading);
+    lv_anim_del(link_knob, linkMotion);
+    linkMotion(link_knob, link_enabled ? 255 : 0);
+  }
   noteInteraction();
 }
 
@@ -348,11 +370,15 @@ void refresh(const RemoteState &state) {
   if (lv_obj_get_style_opa(link_track, 0) != link_opacity) {
     ++visual_revision; lv_obj_set_style_opa(link_track, link_opacity, 0);
   }
-  setBackground(link_track, lv_color_hex(state.external_power_linked ? kAccent : kBorder));
-  setBackground(link_knob, lv_color_hex(state.external_power_linked ? kBackground : kText));
-  const int knob_x = state.external_power_linked ? 30 : 4;
-  if (lv_obj_get_style_x(link_knob, 0) != knob_x) {
-    ++visual_revision; lv_obj_set_x(link_knob, knob_x);
+  if (link_enabled != state.external_power_linked) {
+    link_enabled = state.external_power_linked;
+    const int target = link_enabled ? 255 : 0;
+    if (lv_obj_is_visible(link_track)) {
+      Motion::animate(link_knob, linkMotion, link_level, target, 160);
+    } else {
+      lv_anim_del(link_knob, linkMotion);
+      linkMotion(link_knob, target);
+    }
   }
 
   snprintf(buffer, sizeof(buffer), "%02u:%02u - %02u:%02u · %s",

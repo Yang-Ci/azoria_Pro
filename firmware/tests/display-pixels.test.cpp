@@ -38,6 +38,36 @@ int main() {
     for (int index = 0; index < side * side; ++index) changed += front[index] != before[index];
     assert(changed == 6);
   }
+  // A reversible slide exposes background on the rightward drag and
+  // foreground on the return. All four rotations must agree pixel for pixel.
+  for (uint16_t rotation : {0, 90, 180, 270}) {
+    for (int from = 0; from <= side; ++from) for (int to = 0; to <= side; ++to) {
+      if (from == to) continue;
+      std::array<uint16_t, side * side> front{}, idle{}, source{}, expected{}, strip{};
+      auto pixel = [](int x, int y, int offset) {
+        return y * side + (x < offset ? x : 100 + x - offset);
+      };
+      for (int y = 0; y < side; ++y) for (int x = 0; x < side; ++x)
+        source[y * side + x] = pixel(x, y, from);
+      DisplayPixels::writeArea(source.data(), front.data(), side, {0,0,7,7}, rotation);
+      const auto visible = front;
+      for (int shared = 0; shared <= from; ++shared) {
+        idle.fill(0xdead);
+        if (shared) DisplayPixels::syncArea(front.data(), idle.data(), side,
+            {0, 0, static_cast<int16_t>(shared - 1), 7}, rotation);
+        auto exposed = DisplayPixels::slidePage(front.data(), idle.data(), side, from, to, rotation, shared);
+        assert(front == visible);
+        int count = 0;
+        for (int y = 0; y < side; ++y) for (int x = 0; x < side; ++x) {
+          source[y * side + x] = pixel(x, y, to);
+          if (x >= exposed.x1 && x <= exposed.x2) strip[count++] = pixel(x, y, to);
+        }
+        DisplayPixels::writeArea(strip.data(), idle.data(), side, exposed, rotation);
+        DisplayPixels::writeArea(source.data(), expected.data(), side, {0,0,7,7}, rotation);
+        assert(idle == expected);
+      }
+    }
+  }
   // Reusing a scroll must preserve the scanout buffer and all pixels outside
   // the viewport, for both directions and all four display rotations.
   for (uint16_t rotation : {0, 90, 180, 270}) {

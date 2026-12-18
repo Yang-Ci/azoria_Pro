@@ -3,7 +3,6 @@
 
 namespace TouchSamples {
 namespace {
-struct Sample { Board::TouchPoint point{}; int count = 0; };
 Sample samples[48];
 unsigned first = 0, count = 0;
 uint32_t last_sample = 0;
@@ -22,18 +21,18 @@ Sample sample() {
       s.count = 1;
     } else trace.duration = 0;
   } else if (s.count > 0) trace.duration = 0;
-  last_sample = millis();
+  s.sampled_at = last_sample = millis();
   return s;
 }
 }
 
-void sampleDuringPlayback() {
+void sampleDuringRender() {
   if (millis() - last_sample < 8 || count == 48) return;
   samples[(first + count) % 48] = sample();
   ++count;
 }
 
-int read(Board::TouchPoint &point, bool &more) {
+Sample read(bool &more) {
   Sample s;
   if (count) {
     s = samples[first];
@@ -41,8 +40,7 @@ int read(Board::TouchPoint &point, bool &more) {
     --count;
   } else s = sample();
   more = count > 0;
-  point = s.point;
-  return s.count;
+  return s;
 }
 
 // Local USB diagnostics use the same logical coordinates as rotated touch

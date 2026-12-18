@@ -9,6 +9,7 @@ import os
 import shutil
 import subprocess
 from PIL import Image
+from compact_fonts import font_source
 
 root = Path(__file__).resolve().parents[2]
 build = root / "out/touch-controls-preview"
@@ -48,6 +49,8 @@ class Preferences {
 (build / "esp_heap_caps.h").write_text('''#pragma once
 #define MALLOC_CAP_SPIRAM 1
 #define MALLOC_CAP_8BIT 2
+inline bool fail_power_cache = false;
+inline void *heap_caps_malloc(size_t size, int) { return fail_power_cache ? nullptr : malloc(size); }
 inline void *heap_caps_calloc(size_t n, size_t size, int) { return calloc(n, size); }
 ''', encoding="utf-8")
 
@@ -60,6 +63,8 @@ inline void *heap_caps_calloc(size_t n, size_t size, int) { return calloc(n, siz
 #include "features/display_control/service.h"
 #include "features/wallpaper/wallpaper.h"
 #include "platform/display_pixels.h"
+#include "platform/touch_contact_filter.h"
+#include "platform/touch_samples.h"
 uint32_t clock_ms = 100000;
 uint32_t millis() { return clock_ms; }
 uint32_t micros() { return clock_ms * 1000; }
@@ -71,6 +76,7 @@ int selected_bluetooth_device = -1;
 bool power_view_active = false;
 std::vector<std::string> input_requests;
 namespace Board {
+int readTouches(TouchPoint *, int) { return 0; }
 lv_color_t panel_frames[2][480 * 480];
 int visible_frame = 0;
 void *frameBuffer(uint8_t index) { return panel_frames[index]; }
@@ -82,12 +88,14 @@ void copyDrawAreaToFrameBuffer(const void *source, void *target, int16_t x1, int
 void syncFrameBufferArea(const void *source, void *target, int16_t x1, int16_t y1, int16_t x2, int16_t y2) {
   DisplayPixels::syncArea(static_cast<const uint16_t *>(source), static_cast<uint16_t *>(target), 480, {x1,y1,x2,y2}, 0);
 }
-void setBacklight(uint8_t value) { applied_backlight = value; }
+bool setBacklight(uint8_t value) { applied_backlight = value; return true; }
 bool setRotation(uint16_t) { return true; }
 uint16_t rotation() { return 0; }
+uint16_t currentFrameBufferRotation() { return 0; }
 }
 namespace DisplayControl {
 RemoteState getRemoteState() { return fixture; }
+void reportBacklight(bool) {}
 bool queueNumericControl(const char *control, int value, bool final_value) {
   commands.push_back({control, value, final_value}); return true;
 }
@@ -103,7 +111,13 @@ bool queuePowerControl(const char *action) {
 void selectBluetoothDevice(uint8_t index) {
   selected_bluetooth_device = index; fixture.bluetooth_pending = true;
 }
-void copyMusicArtwork(uint8_t *, size_t) {}
+lv_color_t art_color{};
+void copyMusicArtwork(uint8_t *pixels, size_t size) {
+  auto *image = reinterpret_cast<lv_color_t *>(pixels);
+  for (size_t i = 0; i < size / 2; ++i)
+    image[i] = (i % 64 - 32) * (i % 64 - 32) + (i / 64 - 32) * (i / 64 - 32) < 340
+      ? lv_color_hex(0x172530) : art_color;
+}
 void selectUsageProvider(uint8_t) {}
 void requestUsageSync() {}
 void setComputerViewActive(bool) {}
@@ -129,26 +143,30 @@ static tm *native_localtime(const time_t *t, tm *result) { *result = *std::local
 // Include production code so the preview can open the same gesture-driven panels.
 #include "features/display_control/screen.cpp"
 lv_color_t draw_pixels[480 * 16];
-lv_area_t pending_flush_area{};
-bool flush_area_pending = false;
 // PRODUCTION_PRESENTATION_GLOBALS
 // PRODUCTION_PRESENTATION_CALLBACKS
-uint32_t checked_reuse_frames = 0;
+TouchContactFilter touch_filter;
+// PRODUCTION_TOUCH_CALLBACKS
+uint32_t skipped_pixels = 0, pattern_pixels = 0;
+uint32_t checked_reuse_frames = 0, checked_slide_frames = 0;
 uint32_t rendered_frames = 0;
+uint32_t flushed_pixels = 0;
 lv_point_t pointer_point{};
 bool pointer_pressed = false;
 void readPointer(lv_indev_drv_t *, lv_indev_data_t *data) {
   data->point = pointer_point;
   data->state = pointer_pressed ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
+  static uint32_t pressed_at = 0;
+  if (pointer_pressed && !DisplayControl::Navigation::down) pressed_at = clock_ms;
+  DisplayControl::Navigation::contact(*data, pointer_point, clock_ms - pressed_at);
 }
 void flush(lv_disp_drv_t *driver, const lv_area_t *area, lv_color_t *pixels) {
+  flushed_pixels += lv_area_get_size(area);
   const bool last = lv_disp_flush_is_last(driver);
   displayFlush(driver, area, pixels);
   if (last) ++rendered_frames;
 }
-void checkMonitor(lv_disp_drv_t *driver, uint32_t elapsed, uint32_t pixels) {
-  displayMonitor(driver, elapsed, pixels);
-  if (!ui_scroll_reused) return;
+void assertMatchesSnapshot() {
   // Compare the actual production presentation callbacks with an independent
   // complete LVGL snapshot, not with another incremental-render implementation.
   std::vector<lv_color_t> reference(480 * 480);
@@ -156,6 +174,17 @@ void checkMonitor(lv_disp_drv_t *driver, uint32_t elapsed, uint32_t pixels) {
   assert(lv_snapshot_take_to_buf(lv_scr_act(), LV_IMG_CF_TRUE_COLOR, &snapshot,
                                 reference.data(), reference.size() * sizeof(lv_color_t)) == LV_RES_OK);
   assert(!memcmp(reference.data(), Board::currentFrameBuffer(), reference.size() * sizeof(lv_color_t)));
+}
+void checkMonitor(lv_disp_drv_t *driver, uint32_t elapsed, uint32_t pixels) {
+  displayMonitor(driver, elapsed, pixels);
+  if (slide_reused) ++checked_slide_frames;
+  if (!ui_scroll_reused) return;
+  assertMatchesSnapshot();
+  assert(bool(power_rows) == !fail_power_cache);
+  if (power_rows) {
+    skipped_pixels += power_rows->skipped;
+    pattern_pixels += power_rows->from_pattern;
+  }
   ++checked_reuse_frames;
 }
 void advance(uint32_t duration) {
@@ -176,6 +205,12 @@ void capture(const char *name) {
     fwrite(rgb, 1, 3, file);
   }
   fclose(file);
+}
+void captureMotion(const char *prefix) {
+  for (int i = 0; i < 9; ++i) {
+    char name[64]; snprintf(name, sizeof(name), "motion-%s-%02d.ppm", prefix, i);
+    capture(name); advance(33);
+  }
 }
 void pointerAt(int x, int y, bool pressed) {
   pointer_point = {static_cast<lv_coord_t>(x), static_cast<lv_coord_t>(y)};
@@ -225,7 +260,7 @@ int main() {
   lv_disp_drv_register(&driver);
   lv_indev_drv_t pointer_driver; lv_indev_drv_init(&pointer_driver);
   pointer_driver.type = LV_INDEV_TYPE_POINTER; pointer_driver.read_cb = readPointer;
-  lv_indev_drv_register(&pointer_driver);
+  auto *pointer = lv_indev_drv_register(&pointer_driver);
   lv_obj_set_style_bg_color(lv_scr_act(), lv_color_hex(0x000000), 0);
   lv_obj_set_style_pad_all(lv_scr_act(), 0, 0);
   fixture.touch_sleep_enabled = false;  // Keep the interactive preview awake regardless of host time.
@@ -240,14 +275,45 @@ int main() {
   fixture.music_artwork_accent = 0x80BFEA;
   using namespace DisplayControl;
   showScreen(); refresh(); advance(550);
+  // Playback samples must not invalidate stationary home controls.
+  flushed_pixels = 0;
+  for (int i = 0; i < 4; ++i) {
+    ++fixture.revision; fixture.music_position_ms += 25; refresh(); advance(40);
+  }
+  assert(flushed_pixels == 0);
+  // A remote update eases from the visible level. A drag takes over immediately.
+  fixture.brightness = 15; ++fixture.revision; refresh();
+  assert(lit_segments == 29 && lv_slider_get_value(brightness_slider) == 15);
+  advance(40);
+  const int midway = lit_segments;
+  assert(midway > 6 && midway < 29);
+  fixture.brightness = 95; ++fixture.revision; refresh();
+  assert(lit_segments == midway);
+  lv_event_send(brightness_slider, LV_EVENT_PRESSED, nullptr);
+  lv_slider_set_value(brightness_slider, 30, LV_ANIM_OFF);
+  lv_event_send(brightness_slider, LV_EVENT_VALUE_CHANGED, nullptr);
+  advance(200);
+  assert(lit_segments == 12 && !lv_anim_get(brightness_slider, paintBrightness));
+  lv_event_send(brightness_slider, LV_EVENT_RELEASED, nullptr);
+  assert(commands.back().value == 30 && commands.back().final_value);
+  commands.clear();
+  fixture.brightness = 72; ++fixture.revision; refresh();
+  captureMotion("brightness");
+  assert(lit_segments == 29 && commands.empty());
   // Exercise real pointer input, including LVGL's gesture/click ordering.
   for (int x : {86, 224}) {
     pointerAt(x, 116, true); pointerAt(x, 116, false);
     assert(x == 86 ? UsageView::active() : ComputerView::active());
+    auto *heading = findLabel(lv_scr_act(), x == 86 ? "CODEX" : "PC STATUS");
+    assert(heading);
+    if (x == 224) assert(lv_obj_get_style_text_opa(heading, 0) < LV_OPA_COVER);
     // Start just outside the visible arrow, drift, and release once.
     const int back_x = x == 86 ? 6 : 472;
     pointerAt(back_x, 36, true); pointerAt(back_x + 5, 40, true);
-    pointerAt(back_x + 5, 40, false); assertHome(); advance(200);
+    pointerAt(back_x + 5, 40, false); assertHome();
+    assert(lv_obj_get_style_translate_y(heading, 0) == 0);
+    assert(lv_obj_get_style_text_opa(heading, 0) == LV_OPA_COVER);
+    advance(200);
     pointerAt(x, 116, true); pointerAt(x + 4, 120, true); pointerAt(x + 4, 120, false);
     assert(x == 86 ? UsageView::active() : ComputerView::active());
     UsageView::hide(); ComputerView::hide(); advance(200);
@@ -272,6 +338,79 @@ int main() {
     assert(x == 86 ? UsageView::active() : ComputerView::active());
     UsageView::hide(); ComputerView::hide(); advance(200);
   }
+  // Opening is immediate. A short pull must settle, and a complete
+  // gesture must never click through to an input source on the home screen.
+  pointerAt(224, 116, true); pointerAt(224, 116, false);
+  assert(Navigation::offset == 0 && lv_obj_get_style_x(Navigation::pages[0].view, 0) == 0);
+  advance(300);
+  assert(!Navigation::offset && ComputerView::active());
+  // Compare every step, including direction reversal, against full LVGL renders.
+  pointerAt(8, 400, true);
+  for (int offset : {40,80,120,160,200,240,280,320,280,240,200,160,120,80,40}) {
+    pointerAt(8 + offset, 400, true); advance(40);
+    assert(last_offset == offset && slide_reused);
+    assertMatchesSnapshot();
+  }
+  assert(slide_frames == 15 && slide_saved_pixels == 1960 * 480);
+  assert(slide_flat_pixels > 0);
+  printf("Solid foreground pixels skipped: %u\n", slide_flat_pixels);
+  printf("Slide: %u frames matched full snapshots, skipped %u of %u retained pixels.\n",
+         slide_frames, slide_saved_pixels, slide_frames * (480 - 40) * 480);
+  // A partial redraw while held must first reconcile the idle buffer.
+  lv_obj_invalidate(findLabel(lv_scr_act(), "PC STATUS")); advance(80);
+  assert(!slide_stale && !slide_shared_columns);
+  assertMatchesSnapshot();
+  assert(!memcmp(Board::panel_frames[0], Board::panel_frames[1], sizeof(Board::panel_frames[0])));
+  pointerAt(48, 400, false); advance(260);
+  assert(!Navigation::offset && ComputerView::active());
+  assert(lv_disp_get_default()->refr_timer->period == LV_DISP_DEF_REFR_PERIOD);
+  pointerAt(8, 400, true); pointerAt(68, 400, true);
+  assert(Navigation::dragging && Navigation::offset == 60);
+  pointerAt(68, 400, false); advance(260);
+  assert(!Navigation::offset && ComputerView::active());
+  pointerAt(9, 400, true); pointerAt(200, 401, true); pointerAt(110, 401, true);
+  pointerAt(260, 401, true); pointerAt(260, 401, false);
+  assert(!Navigation::offset && !ComputerView::active());
+  advance(100);
+  assertHome(); assert(input_requests.empty() && commands.empty());
+  assert(checked_slide_frames && !slide_stale);
+  assert(!memcmp(Board::panel_frames[0], Board::panel_frames[1], sizeof(Board::panel_frames[0])));
+  // Replay the same physical swipe live and with samples queued during a redraw.
+  // Exercise the device's actual contact filter, input callback and LVGL dispatch.
+  auto swipe = [&](int duration, int distance, int batch, bool expect_back) {
+    pointerAt(224, 116, true); pointerAt(224, 116, false); advance(300);
+    assert(ComputerView::active());
+    pointer->driver->read_cb = touchRead;
+    lv_indev_read_timer_cb(pointer->driver->read_timer);  // Drain idle samples.
+    clock_ms += 8; lv_tick_inc(8);
+    assert(TouchSamples::replayAlbumContact(8, 400, 8 + distance, 400, duration));
+    const int samples = duration / 8 + 3;
+    for (int i = 0; i < samples; ++i) {
+      if (i) { clock_ms += 8; lv_tick_inc(8); }
+      if (batch > 1) TouchSamples::sampleDuringRender();
+      if ((i + 1) % batch == 0 || i + 1 == samples)
+        lv_indev_read_timer_cb(pointer->driver->read_timer);
+    }
+    assert(ComputerView::active() != expect_back);
+    pointer->driver->read_cb = readPointer;
+    advance(240);
+    assert(!Navigation::offset);
+    ComputerView::hide(); advance(200);
+  };
+  for (int batch : {1, 12, 48}) {
+    swipe(272, 80, batch, false);
+    swipe(240, 72, batch, true);
+    swipe(248, 72, batch, false);
+    swipe(120, 71, batch, false);
+    swipe(320, 136, batch, true);
+  }
+  // A horizontal drag away from the edge still changes the quota tab.
+  openUsagePage(0); refresh(); advance(340);
+  pointerAt(360, 220, true); pointerAt(160, 220, true); pointerAt(160, 220, false);
+  advance(320); assert(UsageView::active() && findLabel(lv_scr_act(), "账户余额"));
+  pointerAt(9, 220, true); pointerAt(140, 220, true); pointerAt(180, 220, false);
+  assertHome();
+  printf("Navigation: %u reused frames, edge cancel, reverse, commit and tab isolation passed.\n", checked_slide_frames);
   // Return during the sweep, then close the API dialog and return from its tab.
   fixture.usage.codex_available = fixture.usage.supported = fixture.usage.api_available = true;
   fixture.usage.primary_remaining = 930;
@@ -283,6 +422,9 @@ int main() {
   pointerAt(360, 450, true); pointerAt(360, 450, false); refresh(); advance(220);
   pointerAt(200, 195, true); pointerAt(200, 195, false); advance(200);
   assertLabel("完整余额");
+  pointerAt(8, 190, true); pointerAt(220, 191, true);
+  assert(!Navigation::dragging); pointerAt(220, 191, false); advance(300);
+  assert(UsageView::active());
   pointerAt(38, 338, true); pointerAt(38, 338, false); advance(200);
   assert(UsageView::active() && !findLabel(lv_scr_act(), "完整余额"));
   pointerAt(6, 36, true); pointerAt(6, 36, false); assertHome();
@@ -322,6 +464,7 @@ int main() {
   advance(350);
   assert(lv_obj_get_style_bg_opa(lv_obj_get_parent(findLabel(lv_scr_act(), "壁纸")), 0) == LV_OPA_TRANSP);
   capture("touch-home.ppm");
+  const auto icon_x = input_icons[1]->coords.x1;
   // A source tap highlights immediately while RemoteState retains the last ACK.
   pointerAt(185,410,true);pointerAt(185,410,false);
   assert(input_requests.size()==1 && input_requests.back()=="hdmi1");
@@ -330,6 +473,7 @@ int main() {
   assert(lv_obj_get_style_bg_color(input_buttons[3],0).full==lv_color_hex(0x1D1D1D).full);
   assert(!strcmp(lv_label_get_text(footer_text),"正在切换信号源"));
   refresh();advance(120);capture("touch-input-pending.ppm");
+  assert(input_icons[1]->coords.x1 == icon_x);
   assert(pending_input==1);  // An old heartbeat cannot undo a pending selection.
   pointerAt(185,410,true);pointerAt(185,410,false);assert(input_requests.size()==1);
   // A second choice, including a return to the acknowledged source, is immediate.
@@ -345,7 +489,17 @@ int main() {
   auto inputs_before=input_requests.size();
   pointerAt(185,410,true);pointerAt(160,410,true);pointerAt(130,410,false);advance(400);
   assert(input_requests.size()==inputs_before);
-  lv_obj_scroll_to_x(input_strip,0,LV_ANIM_OFF);advance(400);
+  // Momentum may only settle at the first or last complete row.
+  pointerAt(360,410,true); pointerAt(244,410,true); pointerAt(122,410,true);
+  pointerAt(122,410,false); advance(600);
+  assert(lv_obj_get_scroll_x(input_strip) == kPanelPageScrollX);
+  pointerAt(405,410,true); pointerAt(405,410,false);
+  assert(input_requests.back() == "internal" && input_requests.size() == inputs_before + 1);
+  fixture.input_pending = false; ++fixture.revision; refresh();
+  inputs_before = input_requests.size();
+  pointerAt(80,410,true); pointerAt(210,410,true); pointerAt(360,410,true);
+  pointerAt(360,410,false); advance(600);
+  assert(lv_obj_get_scroll_x(input_strip) == 0 && input_requests.size() == inputs_before);
   strcpy(fixture.message,"DDC connected");++fixture.revision;refresh();
   fixture.power_supported=true;fixture.external_screen_count=2;fixture.battery_percent=100;
   fixture.power_data_available=true;fixture.bluetooth_available=true;fixture.bluetooth_count=3;
@@ -353,6 +507,11 @@ int main() {
   strcpy(fixture.battery_status,"full");strcpy(fixture.power_mode,"performance");
   pointerAt(332,116,true);pointerAt(332,116,false);assert(PowerView::active());
   assert(power_view_active);
+  advance(320);
+  pointerAt(6, 375, true); pointerAt(14, 334, true); pointerAt(100, 200, true);
+  assert(!Navigation::dragging);
+  pointerAt(120, 198, false); advance(360); assert(PowerView::active());
+  PowerView::hide(); PowerView::show(); advance(320);
   renderPower("touch-power.ppm");
   // A live but unchanged page must not continuously repaint while waiting for
   // desktop samples. Unrelated music updates must not repaint behind the page.
@@ -404,6 +563,14 @@ int main() {
   auto *title=findLabel(lv_scr_act(),"电源管理");lv_area_t title_before;lv_obj_get_coords(title,&title_before);
   auto *schedule=lv_obj_get_parent(findLabel(lv_scr_act(),"与 Touch 定时息屏联动"));
   auto *scroll=lv_obj_get_parent(schedule);
+  // Exercise the same two round trips as the serial diagnostic, including
+  // reversals after a partial state update and a return to the initial frame.
+  advance(120);
+  const auto before_scroll = checked_reuse_frames;
+  PowerView::runScrollDiagnostics();
+  advance(3400);
+  assert(checked_reuse_frames > before_scroll && lv_obj_get_scroll_y(scroll) == 0);
+  assertMatchesSnapshot();
   auto count=commands.size();
   pointerAt(100,440,true);pointerAt(100,380,true);pointerAt(100,300,true);pointerAt(100,220,true);pointerAt(100,220,false);
   advance(400);assert(lv_obj_get_scroll_y(scroll)>0);assert(commands.size()==count);
@@ -411,6 +578,17 @@ int main() {
   lv_obj_scroll_to_view(schedule,LV_ANIM_OFF);advance(120);capture("touch-power-schedule.ppm");
   pointerAt(420,398,true);pointerAt(420,398,false);assert(commands.back().control=="link-off");
   fixture.power_pending=false;fixture.external_power_linked=false;PowerView::refresh(fixture);
+  auto *track = lv_obj_get_child(schedule, 1);
+  auto *knob = lv_obj_get_child(track, 0);
+  advance(40);
+  assert(lv_obj_get_style_x(knob, 0) > 4 && lv_obj_get_style_x(knob, 0) < 30);
+  const int reversing_x = lv_obj_get_style_x(knob, 0);
+  fixture.external_power_linked = true; PowerView::refresh(fixture);
+  assert(lv_obj_get_style_x(knob, 0) == reversing_x);
+  advance(180); assert(lv_obj_get_style_x(knob, 0) == 30);
+  fixture.external_power_linked = false; PowerView::refresh(fixture);
+  captureMotion("switch");
+  assert(lv_obj_get_style_x(knob, 0) == 4);
   pointerAt(170,430,true);pointerAt(170,430,false);assert(commands.back().control=="link-on");
   fixture.power_pending=false;fixture.power_busy=true;
   renderPower("touch-power-busy.ppm");assertPowerButtons(true,true,true);
@@ -433,6 +611,17 @@ int main() {
   // beyond the visible button. Keep the contact captured until release.
   pointerAt(438,39,true);pointerAt(479,39,true);pointerAt(479,39,false);assert(!PowerView::active());
   assert(!power_view_active);
+  advance(120);
+  assert(!power_rows);
+  // Low PSRAM must still permit forward and reverse scrolling.
+  fail_power_cache = true;
+  PowerView::show(); advance(120);
+  const auto before_fallback = checked_reuse_frames;
+  PowerView::runScrollDiagnostics(); advance(3400);
+  assert(!power_rows && checked_reuse_frames > before_fallback);
+  assertMatchesSnapshot();
+  PowerView::hide(); advance(120);
+  fail_power_cache = false;
   fixture.touch_sleep_enabled = false;  // End the overnight schedule fixture.
   commands.clear();advance(120);
   for (int value : {0, 100}) {
@@ -448,15 +637,17 @@ int main() {
   lv_slider_set_value(backlight_slider, 100, LV_ANIM_OFF);
   lv_event_send(backlight_slider, LV_EVENT_VALUE_CHANGED, nullptr);
   assert(applied_backlight == 255); assertBounds(backlight_value);
-  closeBacklightPanel(nullptr); advance(40); showBacklightPanel(); advance(210);
+  closeBacklightPanel(nullptr); advance(40);
+  const auto halfway = lv_obj_get_style_translate_y(backlight_panel, 0);
+  assert(halfway > kPanelHiddenY && halfway < 0);
+  showBacklightPanel();
+  assert(lv_obj_get_style_translate_y(backlight_panel, 0) == halfway);
+  advance(210);
   assert(!lv_obj_has_flag(backlight_panel, LV_OBJ_FLAG_HIDDEN));
   pointerAt(396, 58, true); pointerAt(396, 58, false); advance(210);
   assert(lv_obj_has_flag(backlight_panel, LV_OBJ_FLAG_HIDDEN));
-  showMusicView(nullptr); animateAdjustmentPanel(music_volume_panel, true);
-  for (int index = 0; index < 9; ++index) {
-    char name[64]; snprintf(name, sizeof(name), "motion-volume-%02d.ppm", index);
-    capture(name); advance(33);
-  }
+  showMusicView(nullptr); advance(320); animateAdjustmentPanel(music_volume_panel, true);
+  captureMotion("volume");
   assertBounds(music_volume_value); capture("touch-music-volume.ppm");
   commands.clear();
   lv_event_send(music_volume_slider, LV_EVENT_PRESSED, nullptr);
@@ -477,7 +668,7 @@ int main() {
     capture(value ? "touch-music-volume-full.ppm" : "touch-music-volume-zero.ppm");
   }
   // Both music layouts share the same panel; exiting cancels its motion.
-  showImmersiveLyrics(nullptr); animateAdjustmentPanel(music_volume_panel, true);
+  showImmersiveLyrics(nullptr); advance(320); animateAdjustmentPanel(music_volume_panel, true);
   advance(210); capture("touch-immersive-volume.ppm");
   pointerAt(396, 58, true); pointerAt(396, 58, false); advance(210);
   assert(lv_obj_has_flag(music_volume_panel, LV_OBJ_FLAG_HIDDEN));
@@ -506,12 +697,77 @@ int main() {
   fixture.music_playing = true; ++fixture.revision; refresh(); advance(200);
   assert(!strcmp(lv_label_get_text(music_play_label), LV_SYMBOL_PAUSE));
   capture("touch-music-playing.ppm");
+  art_color = lv_color_hex(0x5DBBE0);
+  fixture.music_has_artwork = true;
+  ++fixture.music_artwork_revision; ++fixture.revision; refresh(); advance(380);
+  auto *art = reinterpret_cast<lv_color_t *>(music_cover_pixels);
+  assert(art[0].full == art_color.full);
+  fixture.music_has_artwork = false;
+  ++fixture.music_artwork_revision; ++fixture.revision; refresh(); advance(80);
+  assert(artwork_visible);
+  fixture.music_has_artwork = true;
+  fixture.music_artwork_accent = 0xE58450;
+  art_color = lv_color_hex(fixture.music_artwork_accent);
+  ++fixture.music_artwork_revision; ++fixture.revision; refresh();
+  advance(80);
+  auto intermediate = art[0];
+  assert(intermediate.full != art_color.full && intermediate.full != lv_color_hex(0x5DBBE0).full);
+  fixture.music_artwork_accent = 0xAC74EC;
+  art_color = lv_color_hex(fixture.music_artwork_accent);
+  strcpy(fixture.music_title,"晚风");
+  ++fixture.music_artwork_revision; ++fixture.revision; refresh();
+  assert(art[0].full == intermediate.full);
+  captureMotion("artwork"); advance(100);
+  assert(art[0].full == art_color.full);
+  fixture.music_has_artwork = false; ++fixture.music_artwork_revision; ++fixture.revision;
+  refresh(); advance(480); refresh(); assert(!artwork_visible);
+  advance(100);
+  flushed_pixels = 0;
+  ++fixture.revision; refresh(); advance(120);
+  assert(flushed_pixels == 0);
+  strcpy(fixture.music_lyric_previous, "晚风轻轻掠过");
+  strcpy(fixture.music_lyric_current, "把今天唱成一首歌");
+  strcpy(fixture.music_lyric_next, "星光落在窗前");
+  ++fixture.revision; refresh();
+  assert(lv_obj_get_style_translate_y(music_lyric_current, 0) > 0);
+  captureMotion("lyrics");
+  assert(lv_obj_get_style_translate_y(music_lyric_current, 0) == 0);
+  assert(lv_obj_get_style_text_opa(music_lyric_previous, 0) == LV_OPA_COVER);
+  // Measure an ordinary line change without capture() forcing extra refreshes.
+  flushed_pixels = 0;
+  strcpy(fixture.music_lyric_previous, "把今天唱成一首歌");
+  strcpy(fixture.music_lyric_current, "星光落在窗前");
+  strcpy(fixture.music_lyric_next, "晚风轻轻掠过");
+  ++fixture.revision; refresh(); advance(260);
+  printf("Lyric transition pixels: %u\n", flushed_pixels);
+  assert(flushed_pixels > 0 && flushed_pixels < 480 * 480);
   pointerAt(48, 411, true); pointerAt(48, 411, false); advance(240);
   assert(!lv_obj_has_flag(music_volume_panel, LV_OBJ_FLAG_HIDDEN));
   hideMusicVolume();
   pointerAt(240, 236, true); pointerAt(240, 236, false);
   assert(!lv_obj_has_flag(music_immersive_view, LV_OBJ_FLAG_HIDDEN));
+  assert(lv_anim_get(music_immersive_current, lyricMotion));
+  assert(lv_obj_get_style_translate_y(music_immersive_current, 0) < 0);
+  captureMotion("immersive");
+  pointerAt(8, 220, true); pointerAt(242, 221, true); pointerAt(242, 221, false);
+  advance(300);
+  assert(music_view_active && lv_obj_has_flag(music_immersive_view, LV_OBJ_FLAG_HIDDEN));
+  assert(Navigation::depth == 1);
+  showImmersiveLyrics(nullptr); advance(320);
+  // A new line arriving mid-transition supersedes the old one. Losing the
+  // player must leave no partial translation or dim indicator for the next track.
+  strcpy(fixture.music_lyric_current, "星光落在窗前晚风轻轻掠过把今天唱成一首歌");
+  ++fixture.revision; refresh(); advance(40);
+  assert(lv_obj_get_width(music_immersive_current) == 432);
+  assert(lv_obj_get_style_translate_y(music_immersive_current, 0) == 0);
+  strcpy(fixture.music_lyric_current, "晚风轻轻掠过");
+  ++fixture.revision; refresh(); advance(40);
+  assert(lv_obj_get_width(music_immersive_current) < 432);
+  assert(lv_anim_get(music_immersive_current, lyricMotion));
   fixture.music_available = false; ++fixture.revision; refresh(); advance(240);
+  assert(!lv_anim_get(music_immersive_current, lyricMotion));
+  assert(lv_obj_get_style_translate_y(music_immersive_indicator, 0) == 0);
+  assert(lv_obj_get_style_bg_opa(music_immersive_indicator, 0) == LV_OPA_COVER);
   assert(lv_obj_has_flag(music_immersive_view, LV_OBJ_FLAG_HIDDEN));
   pointerAt(240, 38, true); pointerAt(240, 100, true); pointerAt(240, 155, true);
   pointerAt(240, 155, false); advance(240);
@@ -525,8 +781,11 @@ int main() {
   lv_event_send(brightness_slider, LV_EVENT_VALUE_CHANGED, nullptr);
   lv_event_send(brightness_slider, LV_EVENT_RELEASED, nullptr);
   assert(commands.size() == 2 && commands.back().control == "brightness" && commands.back().value == 81 && commands.back().final_value);
-  assert(checked_reuse_frames > 0);
+  assert(checked_reuse_frames > 0 && skipped_pixels && pattern_pixels);
+  assert(!power_rows);
+  printf("Power scroll matched %u fallback frames. Cache skipped %u pixels, reused %u pattern pixels.\n", checked_reuse_frames - before_fallback, skipped_pixels, pattern_pixels);
   printf("Incremental scroll frames matched full LVGL snapshots: %u\n", checked_reuse_frames);
+  puts("Motion checks passed: idle redraws, brightness retargeting and drag takeover, input snapping, switch reversal, panel interruption, lyric redraw budget and layout changes.");
   puts("Actual LVGL controls preview passed: immediate input selection, rapid retargeting, duplicate suppression, failure rollback, swipe cancellation, Chinese power states, unchanged-page redraw suppression, enlarged return target, scrolling, Bluetooth devices, navigation, backlight, volume and final commits.");
 }
 ''', encoding="utf-8")
@@ -534,26 +793,29 @@ int main() {
 main_source = (root / 'firmware/src/main.cpp').read_text(encoding='utf-8')
 globals_source = main_source[main_source.index('uint32_t ui_copy_us'):main_source.index('bool provisioning')]
 callbacks_source = main_source[main_source.index('void displayRenderStart('):main_source.index('void logMemory(')]
+touch_source = main_source[main_source.index('void readContact('):main_source.index('void tick(')]
 preview_source = (build / 'preview.cpp').read_text(encoding='utf-8')
+preview_source = preview_source.replace('// PRODUCTION_TOUCH_CALLBACKS', touch_source)
 preview_source = preview_source.replace('// PRODUCTION_PRESENTATION_GLOBALS', globals_source).replace('// PRODUCTION_PRESENTATION_CALLBACKS', callbacks_source)
 (build / 'preview.cpp').write_text(preview_source, encoding='utf-8')
 
-flags = ["-O1", "-DLV_USE_SNAPSHOT=1", "-DLV_CONF_SKIP", "-DLV_COLOR_DEPTH=16", "-DLV_COLOR_16_SWAP=0", "-DLV_MEM_CUSTOM=1", "-DLV_FONT_FMT_TXT_LARGE=1", "-DLV_USE_FONT_COMPRESSED=1"]
+flags = ["-O1", "-DLV_USE_SNAPSHOT=1", "-DLV_CONF_SKIP", "-DLV_COLOR_DEPTH=16", "-DLV_COLOR_16_SWAP=0", "-DLV_MEM_CUSTOM=1", "-DLV_FONT_FMT_TXT_LARGE=0", "-DLV_USE_FONT_COMPRESSED=1"]
 flags += [f"-DLV_FONT_MONTSERRAT_{size}=1" for size in [14, 16, 18, 22, 28, 36, 48]]
 flags += ["-I", str(lvgl), "-I", str(build), "-I", str(root / "firmware/src")]
 base = list((lvgl / "src").rglob("*.c"))
 base += [root / "firmware/src/ui/assets" / name for name in [
     "azoria_font_zh_16.c", "azoria_font_zh_28.c", "azoria_font_latin_16.c", "azoria_font_latin_28.c", "azoria_font_din_condensed_48.c", "azoria_font_usage_80.c", "azoria_font_usage_110.c"]]
 extra = [root / "firmware/src/ui/assets" / name for name in ["azoria_font_din_condensed_16.c", "music_wordmark.c", "icons.c"]]
-extra += [root / "firmware/src/ui/image.cpp", root / "firmware/src/features/display_control/usage_view.cpp", root / "firmware/src/features/display_control/computer_view.cpp", root / "firmware/src/features/display_control/power_view.cpp", build / "preview.cpp"]
+extra += [root / "firmware/src/platform/touch_samples.cpp", root / "firmware/src/ui/image.cpp", root / "firmware/src/features/display_control/usage_view.cpp", root / "firmware/src/features/display_control/computer_view.cpp", root / "firmware/src/features/display_control/power_view.cpp", build / "preview.cpp"]
 
 def compile_one(pair):
     index, source = pair
+    source = font_source(source, build)
     if index < len(base) and source.name != "lv_snapshot.c":
-        cached = root / "out/touch-usage-preview" / f"part-{index}.o"
+        cached = root / "out/touch-usage-preview" / f"compact-part-{index}.o"
         if cached.exists() and cached.stat().st_mtime >= source.stat().st_mtime:
             return str(cached)
-    key = hashlib.sha256(str(source).encode()).hexdigest()[:12]
+    key = hashlib.sha256(("compact-" + str(source)).encode()).hexdigest()[:12]
     target = build / f"{key}.o"
     if not target.exists() or target.stat().st_mtime < source.stat().st_mtime or source.suffix == ".cpp" or source.name == "lv_snapshot.c":
         command = [cxx if source.suffix == ".cpp" else gcc] + flags
@@ -574,8 +836,10 @@ overview = Image.new("RGB", (1440, 480))
 for index, name in enumerate(["touch-home", "touch-backlight", "touch-music-volume"]):
     with Image.open(build / f"{name}.png") as image: overview.paste(image, (index * 480, 0))
 overview.save(build / "touch-controls-overview.png")
-frames = [Image.open(png).convert("RGB") for png in sorted(build.glob("motion-volume-*.png"))]
-frames[0].save(build / "motion-volume.gif", save_all=True, append_images=frames[1:], duration=[33] * (len(frames) - 1) + [1000], loop=0)
+for prefix in ("volume", "brightness", "lyrics", "immersive", "switch", "artwork"):
+    frames = [Image.open(png).convert("RGB") for png in sorted(build.glob(f"motion-{prefix}-*.png"))]
+    frames[0].save(build / f"motion-{prefix}.gif", save_all=True, append_images=frames[1:],
+                   duration=[33] * (len(frames) - 1) + [1000], loop=0)
 particles = [Image.open(path).convert("RGB") for path in sorted(build.glob("music-particles-*.ppm"))]
 particles[0].save(build / "music-particles.gif", save_all=True, append_images=particles[1:],
                   duration=80, loop=0)

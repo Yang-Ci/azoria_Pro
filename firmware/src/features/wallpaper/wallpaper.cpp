@@ -1,4 +1,5 @@
 #include "features/wallpaper/wallpaper.h"
+#include "features/display_control/navigation.h"
 #include "features/wallpaper/playback_clock.h"
 #include "features/wallpaper/jpeg_pixels.h"
 #include "features/wallpaper/frame_pixels.h"
@@ -36,6 +37,7 @@
 #include "platform/display_pixels.h"
 
 namespace Wallpaper {
+namespace Navigation = DisplayControl::Navigation;
 namespace {
 
 constexpr char kPackagePath[] = "/wallpaper.azw";
@@ -316,7 +318,7 @@ bool readCompressedFrame(File &file) {
       static_cast<size_t>(file.position()) + size > file.size() ||
       !ensureCompressedCapacity(size)) return false;
   if (using_sd) {
-    const auto sample = direct_presentation && is_active ? TouchSamples::sampleDuringPlayback : nullptr;
+    const auto sample = direct_presentation && is_active ? TouchSamples::sampleDuringRender : nullptr;
     if (!readCardPixels(file, compressed, size, sample)) return false;
   } else if (file.read(compressed, size) != size) return false;
   compressed_size = size;
@@ -366,7 +368,7 @@ struct JpegDecodeState {
 };
 
 int jpegWrite(JPEGDRAW *block) {
-  if (direct_presentation && is_active) TouchSamples::sampleDuringPlayback();
+  if (direct_presentation && is_active) TouchSamples::sampleDuringRender();
   auto *state = static_cast<JpegDecodeState *>(block->pUser);
   if (!state || block->x < 0 || block->y < 0 || block->iWidthUsed < 1 ||
       block->iWidthUsed > block->iWidth ||
@@ -999,7 +1001,7 @@ void albumGesture(lv_event_t *event) {
     else if (!long_handled && !contact_moved && exit_album) {
       if (PetVisit::dismissAt(press_point.x, press_point.y)) return;
       Serial.println("WALLPAPER_ALBUM,tap=home");
-      exit_album(event);
+      Navigation::back(event);
     }
   }
 }
@@ -1186,11 +1188,13 @@ OpenResult show(OpenMode mode) {
   lv_obj_clear_flag(view, LV_OBJ_FLAG_HIDDEN);
   lv_obj_move_foreground(view);
   lv_obj_invalidate(view);
+  Navigation::enter(view, [] { if (exit_album) exit_album(nullptr); else hide(); });
   return OpenResult::Opened;
 }
 
 void hide() {
   if (!view || !is_active) return;
+  Navigation::remove(view);
   is_active = false;
   contact_down = false;
   AlbumView::hide();
@@ -1229,7 +1233,24 @@ size_t packageLimit() {
 }
 
 void refresh() {
-  if (!is_active || !view || sync_in_progress.load()) return;
+  if (!is_active || !view) return;
+  if (Navigation::offset || Navigation::dragging) {
+    // Hand the last direct frame back to LVGL for a reversible edge drag.
+    // Stills already have a pristine copy in pixels.
+    if (direct_presentation) {
+      if (frame_count > 1 && pixels) {
+        const auto *front = static_cast<const uint16_t *>(Board::currentFrameBuffer());
+        DisplayPixels::writeArea(front, reinterpret_cast<uint16_t *>(pixels), kWidth,
+                                 {0, 0, 479, 479}, (360 - Board::currentFrameBufferRotation()) % 360);
+        lv_img_cache_invalidate_src(&descriptor);
+        lv_img_set_src(image, &descriptor);
+      }
+      setDirectPresentation(false);
+    }
+    next_frame_due = millis() + frame_delay_ms;
+    return;
+  }
+  if (sync_in_progress.load()) return;
   if (AlbumView::visible()) {
     if (shown_asset_revision != asset_revision.load()) resumeAlbumPlayback();
     return;

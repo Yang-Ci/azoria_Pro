@@ -1,10 +1,11 @@
 #include "features/display_control/computer_view.h"
 #include <Arduino.h>
 #include "features/display_control/screen.h"
+#include "features/display_control/navigation.h"
 
 namespace DisplayControl::ComputerView {
 namespace {
-lv_obj_t *view, *status, *values[4], *details[4], *charts[4];
+lv_obj_t *view, *heading, *status, *values[4], *details[4], *charts[4];
 lv_chart_series_t *series[4];
 uint32_t shown_revision = UINT32_MAX;
 bool shown_ready = false;
@@ -22,7 +23,6 @@ void rate(uint32_t bytes, char *buffer, size_t size) {
   if (bytes >= 1048576) snprintf(buffer, size, "%.1f MB/s", bytes / 1048576.0);
   else snprintf(buffer, size, "%.1f KB/s", bytes / 1024.0);
 }
-void back(lv_event_t *) { hide(); }
 }
 
 void create(lv_obj_t *parent) {
@@ -32,15 +32,18 @@ void create(lv_obj_t *parent) {
   lv_obj_set_style_bg_color(view, lv_color_hex(0x0B0C10), 0);
   lv_obj_set_style_bg_opa(view, LV_OPA_COVER, 0);
   lv_obj_clear_flag(view, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_GESTURE_BUBBLE);
-  text(view, "PC STATUS", 20, 18, &lv_font_montserrat_28, 0xF6F1E9);
+  heading = text(view, "PC STATUS", 20, 18, &lv_font_montserrat_28, 0xF6F1E9);
   status = text(view, "WAITING FOR DESKTOP", 21, 55, &lv_font_montserrat_16, 0x929292);
   lv_obj_t *button = lv_btn_create(view);
   lv_obj_set_pos(button, 418, 15); lv_obj_set_size(button, 44, 44);
   lv_obj_set_ext_click_area(button, 18);
   lv_obj_set_style_bg_opa(button, LV_OPA_TRANSP, 0);
+  lv_obj_set_style_bg_color(button, lv_color_hex(0x252929), 0);
+  lv_obj_set_style_bg_opa(button, LV_OPA_COVER, LV_STATE_PRESSED);
+  Motion::pressFeedback(button);
   lv_obj_set_style_border_width(button, 0, 0);
   lv_obj_set_style_shadow_width(button, 0, 0);
-  lv_obj_add_event_cb(button, back, LV_EVENT_CLICKED, nullptr);
+  lv_obj_add_event_cb(button, Navigation::back, LV_EVENT_CLICKED, nullptr);
   lv_obj_t *back_text = text(button, LV_SYMBOL_LEFT, 0, 0, &lv_font_montserrat_18, 0xF6F1E9);
   lv_obj_center(back_text);
   const char *titles[] = {"CPU", "MEMORY", "DOWNLOAD", "UPLOAD"};
@@ -76,8 +79,19 @@ void show() {
   if (!view) return;
   setComputerViewActive(true); noteInteraction(); shown_revision = UINT32_MAX;
   lv_obj_clear_flag(view, LV_OBJ_FLAG_HIDDEN); lv_obj_move_foreground(view);
+  Navigation::enter(view, hide);
+  Motion::reveal(heading);
+  for (auto *value : values) Motion::reveal(value);
 }
-void hide() { if (view) lv_obj_add_flag(view, LV_OBJ_FLAG_HIDDEN); setComputerViewActive(false); noteInteraction(); }
+void hide() {
+  Navigation::remove(view);
+  if (!active()) return;
+  lv_obj_add_flag(view, LV_OBJ_FLAG_HIDDEN);
+  Motion::settle(heading);
+  for (auto *value : values) Motion::settle(value);
+  setComputerViewActive(false);
+  noteInteraction();
+}
 bool active() { return view && !lv_obj_has_flag(view, LV_OBJ_FLAG_HIDDEN); }
 void refresh(const RemoteState &state) {
   if (!active()) return;
