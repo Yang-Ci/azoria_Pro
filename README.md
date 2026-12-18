@@ -146,15 +146,19 @@ Its license and asset notices ship with the component.
 
 ### Touch setup, wallpaper, and scheduled sleep
 
-![YangCi desktop: Touch connection, Wi-Fi setup, scheduled sleep, and wallpaper](docs/images/yangci-desktop-touch.jpg)
+![Touch connection, Wi-Fi setup, screen orientation, and weekly sleep schedule](docs/images/yangci-desktop-touch-setup.jpg)
+
+Scroll down to the wallpaper library to preview wallpapers, reorder the playlist, or schedule daily changes.
+
+![Touch wallpaper library, playlist, and daily wallpaper schedule](docs/images/yangci-desktop-touch-wallpapers.jpg)
 
 | Feature | What it does |
 | --- | --- |
 | Device setup | Identify Touch over USB, prepare Bluetooth and connect through BLE; optionally scan and configure 2.4 GHz Wi-Fi over USB for automatic LAN discovery. |
-| Still / video wallpaper | Preview the 480×480 crop, adjust its horizontal/vertical position and 1–3× zoom, then save to a local library of up to 100 wallpapers. Preview, display, or delete saved items. TF storage takes priority: videos up to 10 seconds, smooth mode at 320×320 / targeting 10 fps, or detail mode at 480×480 / targeting 5 fps, with a 24 MB package limit; without a card, keep packages under 3 MB. |
+| Still / video wallpaper | Preview the 480×480 crop, adjust its horizontal/vertical position and 1–3× zoom, then save to a local library of up to 100 wallpapers. Preview, display, or delete saved items. Desktop converts up to the first 10 seconds of video at 480×480 and about 6 fps. Reimport older videos to apply these settings. Packages can be up to 24 MB on a TF card and must stay under 3 MB on internal storage. |
 | Playlists / scheduled changes | Reorder selected wallpapers, rotate sequentially or randomly at 1-minute to 24-hour intervals, and configure up to 24 daily changes to specific wallpapers. Save settings to apply them. After LAN sync, Touch can rotate the playlist offline from a TF card. Daily schedules run on Desktop. Existing wallpapers migrate automatically. |
 | Idle wallpaper | Enter wallpaper after 1, 5, 10, or 30 idle minutes, or disable automatic entry. Tap the wallpaper to return. |
-| Scheduled sleep | Configure a backlight-off interval, including overnight schedules; backlight resumes when the interval ends. Disabled by default, with a preset of 23:00–07:00. |
+| Scheduled sleep | Choose weekdays and start and end times, including overnight periods. The 23:00–07:00 preset is off by default. Pause the schedule for holidays. Following external display power suspends the independent Touch schedule. |
 | Screen orientation | In Touch Settings, rotate clockwise by 90° through 0°, 90°, 180°, and 270°. The saved direction syncs over Wi-Fi or BLE; Touch rotates its interface, touch coordinates, and still / video wallpaper together. Requires the updated Touch firmware. |
 | Diagnostics | View control success rate, average / P95 latency, route failures, readback mismatches, and recent events. |
 | Profiles and development | Use the profile wizard or import a profile in Settings. Enable the normally hidden Developer page to select an application firmware image, verify device identity and file hash, and flash over USB. |

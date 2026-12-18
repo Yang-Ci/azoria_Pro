@@ -1,7 +1,9 @@
 # UI preview assets
 
-The display controls, music page and mini player use the desktop React renderer
-with demonstration data. The clock controls screenshot comes from the native
+The display controls, music page, mini player, Touch settings and wallpaper library
+use the desktop React renderer with demonstration data. The wallpaper library
+shows the demo cover and three original illustrations of hills at different times of day.
+The clock controls screenshot comes from the native
 Daozai window on a virtual X11 display with the same fictional track and cover.
 These previews show the desktop build from December 18, 2026.
 
