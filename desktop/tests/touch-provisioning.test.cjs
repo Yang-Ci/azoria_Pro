@@ -7,7 +7,7 @@ const { buildSync } = require('esbuild')
 
 let responses = []
 class FakePort extends EventEmitter {
-  constructor() { super(); this.isOpen = false }
+  constructor({path}) { super(); this.path = path; this.isOpen = false }
   open(callback) { this.isOpen = true; callback() }
   write(_command, callback) {
     callback()
@@ -27,6 +27,49 @@ compiled.require = (name) => name === 'serialport' ? { SerialPort: FakePort } : 
 compiled._compile(buildSync({ entryPoints: [filename], bundle: true, write: false,
   platform: 'node', packages: 'external', format: 'cjs', target: 'node20' }).outputFiles[0].text, filename)
 const { TouchManager } = compiled.exports
+
+test('targeted USB operations probe only the selected Espressif port and recheck it each time', async t => {
+  const manager = new TouchManager('test-token')
+  FakePort.list = async () => [
+    { path: 'COM1', vendorId: '303a' },
+    { path: 'COM2', manufacturer: 'Espressif', serialNumber: 'abc' },
+    { path: 'COM3', vendorId: '0x303A' },
+    { path: 'COM4', vendorId: '1234' },
+  ]
+  const sent = []
+  t.mock.method(FakePort.prototype, 'write', function (command, callback) {
+    sent.push([this.path, command.trim().split(' ')[0]])
+    callback()
+    const reply = command.startsWith('AZORIA_IDENTIFY') ? 'AZORIA_TOUCH_V1' :
+      command.startsWith('AZORIA_SCAN') ? 'AZORIA_NETWORKS_DONE' : 'AZORIA_OK'
+    this.emit('data', Buffer.from(reply + '\n'))
+  })
+  await manager.scanWifi('COM2', 'abc')
+  await manager.configureWifi('COM2', 'network', 'password', 'abc')
+  await manager.prepareBle('COM2')
+  await assert.rejects(manager.scanWifi('COM4'), /当前检测/)
+  assert.deepEqual(sent, ['AZORIA_IDENTIFY', 'AZORIA_SCAN', 'AZORIA_IDENTIFY',
+    'AZORIA_CONFIG', 'AZORIA_IDENTIFY', 'AZORIA_PAIR'].map(cmd => ['COM2', cmd]))
+})
+
+test('full USB detection starts independent probes together and keeps enumeration order', async t => {
+  const manager = new TouchManager('test-token')
+  FakePort.list = async () => ['A', 'B', 'C'].map(path => ({path, vendorId: '303a'}))
+  const ports = []
+  t.mock.method(FakePort.prototype, 'write', function (_, callback) {
+    ports.push(this)
+    callback()
+  })
+  const pending = manager.listUsb()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(ports.map(port => port.path), ['A', 'B', 'C'])
+  await assert.rejects(manager.exchange('A', 'test\n', 'AZORIA_OK', 100), /另一项操作/)
+  ports[2].emit('data', Buffer.from('AZORIA_TOUCH_V1\n'))
+  ports[1].emit('error', new Error('disconnected'))
+  ports[0].emit('data', Buffer.from('AZORIA_TOUCH_V1\n'))
+  assert.deepEqual((await pending).map(d => [d.path, d.verified]), [['A', true], ['B', false], ['C', true]])
+  assert.equal(manager.active, false)
+})
 
 test('a stalled scan releases USB even if the firmware keeps sending heartbeats', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] })

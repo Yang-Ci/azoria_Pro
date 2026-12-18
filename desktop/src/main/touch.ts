@@ -39,9 +39,10 @@ export class TouchManager {
     return { stdout: String(result.stdout), stderr: String(result.stderr) }
   }
 
-  async listUsb(): Promise<UsbDevice[]> {
+  async listUsb(onlyPath?: string): Promise<UsbDevice[]> {
     const candidates = (await SerialPort.list())
       .filter((port) => {
+        if (onlyPath !== undefined && port.path !== onlyPath) return false
         // macOS exposes native USB CDC as /dev/cu.usbmodem*, Linux as
         // /dev/ttyACM*, and Windows as COM*. Identify the controller from its
         // USB identity instead of hard-coding the macOS device-path spelling.
@@ -54,14 +55,15 @@ export class TouchManager {
         // the authoritative device check.
         return isEspressif
       })
-    const devices: UsbDevice[] = []
-    for (const port of candidates) {
+    // Independent probes share one USB operation. A silent ESP32 cannot
+    // delay the start of other probes, and results stay in enumeration order.
+    return this.withUsb(() => Promise.all(candidates.map(async (port) => {
       let verified = false
       try {
-        const response = await this.exchange(port.path, "AZORIA_IDENTIFY\n", "AZORIA_TOUCH_V1", 1500)
+        const response = await this.transfer(port.path, "AZORIA_IDENTIFY\n", "AZORIA_TOUCH_V1", 1500)
         verified = response.includes("AZORIA_TOUCH_V1")
       } catch { /* Unverified ESP32-S3 devices remain available for recovery flashing. */ }
-      devices.push({
+      return {
         path: port.path,
         name: `${verified ? "AZORIA Touch" : "ESP32-S3"} · ${port.path}`,
         verified,
@@ -69,13 +71,12 @@ export class TouchManager {
         productId: port.productId,
         serialNumber: port.serialNumber,
         manufacturer: port.manufacturer,
-      })
-    }
-    return devices
+      }
+    })))
   }
 
   private async assertDevice(devicePath: string, requireTouch = false, serialNumber?: string): Promise<UsbDevice> {
-    const device = (await this.listUsb()).find(item => item.path === devicePath)
+    const device = (await this.listUsb(devicePath)).find(item => item.path === devicePath)
     if (!device) throw new Error("目标不是当前检测到的 USB 设备")
     // Recovery flashing must still be able to identify an unprovisioned ESP32.
     if (requireTouch && (!device.verified || (serialNumber && device.serialNumber !== serialNumber))) {
@@ -103,7 +104,7 @@ export class TouchManager {
     const output = `${stdout}\n${stderr}`
     if (!output.includes("Connected to ESP32-S3")) throw new Error("USB 设备不是受支持的 ESP32-S3")
     const mac = output.match(/MAC:\s+([0-9a-f:]{17})/i)?.[1]?.toUpperCase()
-    const device = (await this.listUsb()).find((item) => item.path === devicePath)
+    const device = (await this.listUsb(devicePath)).find((item) => item.path === devicePath)
     const expected = device?.serialNumber?.toUpperCase()
     const windowsInterfaceSerial = process.platform === "win32" && device?.verified
     if (!mac || !expected || (expected !== mac && !windowsInterfaceSerial)) {
@@ -142,9 +143,17 @@ export class TouchManager {
     }
   }
 
-  private exchange(devicePath: string, command: string, marker: string, timeoutMs: number): Promise<string> {
-    if (this.active) return Promise.reject(new Error("USB 正在执行另一项操作"))
+  private async withUsb<T>(operation: () => Promise<T>): Promise<T> {
+    if (this.active) throw new Error("USB 正在执行另一项操作")
     this.active = true
+    try { return await operation() } finally { this.active = false }
+  }
+
+  private exchange(devicePath: string, command: string, marker: string, timeoutMs: number): Promise<string> {
+    return this.withUsb(() => this.transfer(devicePath, command, marker, timeoutMs))
+  }
+
+  private transfer(devicePath: string, command: string, marker: string, timeoutMs: number): Promise<string> {
     return new Promise((resolve, reject) => {
       const port = new SerialPort({ path: devicePath, baudRate: 115200, autoOpen: false })
       let received = ""
@@ -158,7 +167,7 @@ export class TouchManager {
         settled = true
         clearTimeout(timer)
         clearTimeout(scanTimer)
-        const complete = () => { this.active = false; error ? reject(error) : resolve(received) }
+        const complete = () => error ? reject(error) : resolve(received)
         port.isOpen ? port.close(() => complete()) : complete()
       }
       const timer = setTimeout(() => finish(new Error("小屏幕 USB 响应超时")), timeoutMs)
