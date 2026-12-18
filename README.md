@@ -150,14 +150,19 @@ Its license and asset notices ship with the component.
 
 #### Connect Touch to Wi-Fi
 
+**The computer can stay on Ethernet or 5 GHz Wi-Fi.** Touch scans for and connects to a 2.4 GHz network. The computer sends the settings over USB. Both devices need to share a LAN that allows them to communicate.
+
 1. Connect the screen with a USB data cable and open **AZORIA Touch**. If the setup controls are hidden, check **Touch follow mode** on this computer. Turning it off restarts YangCi.
 2. Select **Detect USB again**. Only verified Touch devices are eligible for setup. If several are connected, choose the target by USB port.
-3. Scan for 2.4 GHz networks or enter the network name manually. Scanning briefly disconnects Touch from Wi-Fi. Changing the network name clears the previous password. Scanned secure networks require a password. Open networks leave the password field disabled.
-4. Select **Save and connect** and keep USB connected. Touch tests the connection before saving and restarting. If the test fails, Touch tries to reconnect to its previous network.
+3. Scan for 2.4 GHz networks. Scanning briefly disconnects Touch from Wi-Fi. Open the network list and use the mouse wheel over it to browse without scrolling the page behind it. If your network is missing, enter its name manually.
+4. Enter the password for a secured network. Changing the network name clears the previous password. Selecting an open network disables the password field.
+5. Select **Save and connect** and keep USB connected. Touch tests the connection before saving and restarting. If the test fails, Touch tries to reconnect to its previous network.
+
+**If the scan stalls**, YangCi stops waiting after 15 seconds without progress. A retry or a network result from Touch resets the timer. If USB disconnects or Touch restarts during the scan, reconnect the cable if needed, wait for Touch to start, then select **Detect USB again** and rescan. If Touch is still handling the previous request, wait a moment before retrying.
 
 **Settings saved** means Touch has stored the Wi-Fi settings. **Online** means YangCi has received a fresh response from the selected screen after restart. YangCi checks the device ID first, then uses the IP address reported over USB if the ID is unavailable. If both are missing, check the connection on Touch itself.
 
-YangCi searches up to four times and stops at the first matching reply. Cached entries cannot confirm a new connection. If Touch takes longer to start, leave YangCi running. The status updates automatically when the screen registers, without another save. If Touch stays offline, check that both devices share a LAN and that the router allows them to communicate. The computer can use Ethernet.
+YangCi searches up to four times and stops at the first matching reply. Cached entries cannot confirm a new connection. If Touch takes longer to start, leave YangCi running. The status updates automatically when the screen registers, without another save. If Touch stays offline, check for guest network restrictions or client isolation on the router.
 
 #### Wallpaper library and other Touch settings
 

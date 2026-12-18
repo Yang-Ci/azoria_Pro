@@ -11,7 +11,10 @@ class FakePort extends EventEmitter {
   open(callback) { this.isOpen = true; callback() }
   write(_command, callback) {
     callback()
-    for (const [delay, data] of responses) setTimeout(() => this.emit('data', Buffer.from(data)), delay)
+    for (const [delay, data] of responses) setTimeout(() => {
+      if (data === null) { this.isOpen = false; this.emit('close') }
+      else this.emit('data', Buffer.from(data))
+    }, delay)
   }
   close(callback) { this.isOpen = false; callback() }
 }
@@ -24,6 +27,37 @@ compiled.require = (name) => name === 'serialport' ? { SerialPort: FakePort } : 
 compiled._compile(buildSync({ entryPoints: [filename], bundle: true, write: false,
   platform: 'node', packages: 'external', format: 'cjs', target: 'node20' }).outputFiles[0].text, filename)
 const { TouchManager } = compiled.exports
+
+test('a stalled scan releases USB even if the firmware keeps sending heartbeats', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const manager = new TouchManager('test-token')
+  responses = [[0, 'AZORIA_SCAN_STARTED\n'], [5000, 'AZORIA_READY usb provisioning\n'], [13000, 'AZORIA_READY usb provisioning\n']]
+  const result = assert.rejects(manager.exchange('COM8', 'AZORIA_SCAN\n', 'AZORIA_NETWORKS_DONE', 45000), /扫描长时间无响应/)
+  t.mock.timers.tick(1)
+  t.mock.timers.tick(15000)
+  await result
+  assert.equal(manager.active, false)
+})
+
+test('a firmware scan retry has its own progress timeout', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const manager = new TouchManager('test-token')
+  responses = [[0, 'AZORIA_SCAN_STARTED\n'], [9500, 'AZORIA_SCAN_RETRY resetting Wi-Fi driver\n'], [19000, 'AZORIA_NETWORKS_DONE\n']]
+  const result = manager.exchange('COM8', 'AZORIA_SCAN\n', 'AZORIA_NETWORKS_DONE', 45000)
+  t.mock.timers.tick(1)
+  t.mock.timers.tick(9500)
+  t.mock.timers.tick(9500)
+  assert.match(await result, /NETWORKS_DONE/)
+})
+
+test('USB disconnect or reboot during a scan ends the wait immediately', async () => {
+  const manager = new TouchManager('test-token')
+  for (const [reply, message] of [[null, /断开/], ['Azoria Display Controller\r\n', /重启/]]) {
+    responses = [[0, reply]]
+    await assert.rejects(manager.exchange('COM8', 'AZORIA_SCAN\n', 'AZORIA_NETWORKS_DONE', 100), message)
+    assert.equal(manager.active, false)
+  }
+})
 
 test('waits for a complete error line when USB splits a response across chunks', async () => {
   responses = [[0, 'AZORIA_ERROR'], [5, ' Wi-Fi connection failed; check the password\n']]

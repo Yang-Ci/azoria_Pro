@@ -4,6 +4,11 @@ import { isWifiTarget, visibleTouches } from "./wifi-provisioning"
 
 type Network = { ssid: string; rssi: number; secure: boolean }
 
+function wifiError(error: unknown, fallback: string) {
+  if (!(error instanceof Error)) return fallback
+  return error.message.replace(/^Error invoking remote method 'device:(?:scan|configure)-wifi': Error: /, "")
+}
+
 export function useTouchWifi(usb: UsbDevice | undefined, devices: LanDevice[], updateDevices: (devices: LanDevice[]) => void) {
   const [networks, setNetworks] = useState<Network[]>([])
   const [ssid, setSsid] = useState("")
@@ -73,7 +78,7 @@ export function useTouchWifi(usb: UsbDevice | undefined, devices: LanDevice[], u
       if (found.find(network => network.ssid === ssid)?.secure === false) setPassword("")
       setNotice(found.length ? `已发现 ${found.length} 个网络。也可以手动输入名称。` : "未发现网络，请手动输入名称或检查 2.4 GHz 信号。")
     } catch (error) {
-      setNotice(error instanceof Error ? error.message : "Wi‑Fi 扫描失败")
+      setNotice(wifiError(error, "Wi‑Fi 扫描失败"))
     } finally {
       setOperation(null)
     }
@@ -91,7 +96,7 @@ export function useTouchWifi(usb: UsbDevice | undefined, devices: LanDevice[], u
       setTarget(saved)
       setSearching(true)
     } catch (error) {
-      setNotice(error instanceof Error ? error.message : "Wi‑Fi 配置失败")
+      setNotice(wifiError(error, "Wi‑Fi 配置失败"))
     } finally {
       setOperation(null)
     }

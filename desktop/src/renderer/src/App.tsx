@@ -463,7 +463,7 @@ export default function App() {
               <Select value={wifi.networks.some(network => network.ssid === wifi.ssid) ? wifi.ssid : ""}
                 disabled={usbLocked || !wifi.networks.length} onValueChange={wifi.changeSsid}>
                 <SelectTrigger aria-label="选择扫描到的 Wi‑Fi"><SelectValue placeholder="选择扫描到的 Wi‑Fi" /></SelectTrigger>
-                <SelectContent>{wifi.networks.map(network =>
+                <SelectContent className="wifi-network-list" collisionPadding={12}>{wifi.networks.map(network =>
                   <SelectItem key={network.ssid} value={network.ssid}>{network.secure ? "加密 · " : "开放 · "}{network.ssid} · {network.rssi} dBm</SelectItem>)}</SelectContent>
               </Select>
               <input className="h-10 w-full rounded-md border border-white/10 bg-black px-3 text-sm outline-none focus:border-white/30"

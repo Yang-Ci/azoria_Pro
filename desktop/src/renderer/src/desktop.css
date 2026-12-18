@@ -19,6 +19,17 @@ html:not(.island-document) button:enabled { cursor: pointer; }
   border-color: #ffffff14;
 }
 .desktop-shell .bg-card :where(.text-zinc-500) { color: #97979e; }
+/* Radix mounts the menu in a portal outside .desktop-shell. */
+.wifi-network-list {
+  max-height: min(18rem, var(--radix-select-content-available-height));
+  overflow: hidden;
+}
+.wifi-network-list [data-radix-select-viewport] {
+  overscroll-behavior-y: contain;
+  scrollbar-width: thin;
+  scrollbar-color: #77777e transparent;
+}
+.wifi-network-list [data-radix-select-viewport]::-webkit-scrollbar { display: block; }
 .desktop-header {
   position: sticky;
   top: 0;

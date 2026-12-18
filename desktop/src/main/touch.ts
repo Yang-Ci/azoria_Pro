@@ -151,23 +151,44 @@ export class TouchManager {
       let pending = ""
       const decoder = new StringDecoder("utf8")
       let settled = false
+      const scanning = marker === "AZORIA_NETWORKS_DONE"
+      let scanTimer: NodeJS.Timeout | undefined
       const finish = (error?: Error) => {
         if (settled) return
         settled = true
         clearTimeout(timer)
+        clearTimeout(scanTimer)
         const complete = () => { this.active = false; error ? reject(error) : resolve(received) }
         port.isOpen ? port.close(() => complete()) : complete()
       }
       const timer = setTimeout(() => finish(new Error("小屏幕 USB 响应超时")), timeoutMs)
+      // A scan normally takes about 9 s. Firmware can retry once. Its periodic
+      // AZORIA_READY and unrelated telemetry do not indicate scan progress.
+      const waitForScan = () => {
+        clearTimeout(scanTimer)
+        scanTimer = setTimeout(() => finish(new Error("小屏扫描长时间无响应。请检查 USB 连接，稍后重试或手动输入 Wi‑Fi 名称。")), 15000)
+      }
       port.on("data", (data: Buffer) => {
+        if (settled) return
         const chunk = decoder.write(data)
         received += chunk
         pending += chunk
         const lines = pending.split(/\r?\n/)
         pending = lines.pop() || ""
         for (const line of lines) {
+          if (scanning) {
+            if (line === "Azoria Display Controller") {
+              finish(new Error("小屏在扫描时重启，请等启动完成后重新检测 USB。"))
+              return
+            }
+            if (/^AZORIA_(SCAN_STARTED|SCAN_RETRY|NETWORK)\b/.test(line)) waitForScan()
+          }
           if (line.startsWith("AZORIA_ERROR")) {
             const reason = line.slice("AZORIA_ERROR".length).trim()
+            if (reason === "Wi-Fi operation in progress") {
+              finish(new Error("小屏仍在处理上一次 Wi‑Fi 操作，请稍后重试。"))
+              return
+            }
             finish(new Error(reason === "Wi-Fi connection failed; check the password"
               ? "小屏连接 Wi‑Fi 失败，请检查名称、密码和 2.4 GHz 信号；设备会尝试恢复之前的网络"
               : reason || "小屏幕拒绝操作"))
@@ -176,9 +197,12 @@ export class TouchManager {
           if (line === marker || line.startsWith(`${marker} `)) { finish(); return }
         }
       })
+      port.once("close", () => finish(new Error("小屏 USB 连接已断开，请重新连接并检测 USB。")))
       port.on("error", (error) => finish(error))
       port.open((error) => {
         if (error) return finish(error)
+        if (settled) { port.close(); return }
+        if (scanning) waitForScan()
         port.write(command, (writeError) => { if (writeError) finish(writeError) })
       })
     })
