@@ -31,6 +31,7 @@ import { TouchMemories } from "./touch-memories"
 import { IslandWindow } from "./island"
 
 const isDevelopment = !app.isPackaged
+const useFramelessWindow = process.platform !== "darwin"
 let quitting = false
 let tray: Tray | undefined
 let preferences: DesktopPreferencesManager | undefined
@@ -81,13 +82,13 @@ function createWindow(): BrowserWindow {
 
   const window = new BrowserWindow({
     show: !(process.argv.includes("--hidden") && tray),
-   icon: appIconPath(),
+    icon: appIconPath(),
     width: 1180,
     height: 780,
     minWidth: 880,
     minHeight: 640,
     backgroundColor: "#000000",
-    ...(process.platform === "linux"
+    ...(useFramelessWindow
       ? { frame: false }
       : { titleBarStyle: "hiddenInset" as const, trafficLightPosition: { x: 18, y: 18 } }),
     webPreferences: {
@@ -100,7 +101,7 @@ function createWindow(): BrowserWindow {
     },
   })
   mainWindow = window
-  if (process.platform === "linux") {
+  if (useFramelessWindow) {
     window.removeMenu()
     const reportState = () => window.webContents.send("desktop:maximized", window.isMaximized())
     window.on("maximize", reportState)
@@ -377,7 +378,7 @@ if (hasInstanceLock) void app.whenReady().then(async () => {
   ipcMain.handle("computer:snapshot", () => computer.snapshot())
   ipcMain.on("desktop:window-action", ({ sender }, action) => {
     const win = mainWindow
-    if (process.platform !== "linux" || !win || win.webContents !== sender) return
+    if (!useFramelessWindow || !win || win.webContents !== sender) return
     if (action === "minimize") win.minimize()
     if (action === "maximize") win.isMaximized() ? win.unmaximize() : win.maximize()
     if (action === "close") win.close()

@@ -15,7 +15,7 @@ const api: DesktopApi = {
   },
   computer: { snapshot: () => ipcRenderer.invoke("computer:snapshot") },
   desktop: {
-    frameless: process.platform === "linux",
+    frameless: process.platform !== "darwin",
     windowAction: action => ipcRenderer.send("desktop:window-action", action),
     onMaximized: callback => {
       const listener = (_event: Electron.IpcRendererEvent, value: boolean) => callback(value)

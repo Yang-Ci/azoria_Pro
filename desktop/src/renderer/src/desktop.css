@@ -286,7 +286,7 @@ html:not(.island-document) button:enabled { cursor: pointer; }
   .source-card:enabled:is(:hover,:focus-visible,:active) { --lift: 0px; }
 }
 
-/* Linux uses the existing navigation row as its draggable title bar. */
+/* Frameless windows use the navigation row as their draggable title bar. */
 .desktop-header[data-frameless="true"] {
   --buttons-width: 118px;
   grid-template-columns: 1fr auto minmax(calc(var(--buttons-width) + 90px), 1fr);
