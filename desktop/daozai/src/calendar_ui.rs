@@ -221,8 +221,11 @@ impl App {
         c.text(40.0,42.0,weekday,9.0,W::Regular,accent,H::Left);
         c.text(40.0,61.0,&format!("{}月{}日",day.month(),day.day()),14.0,W::Semibold,theme::WHITE,H::Left);
         let month=self.calendar.view.month;
+        let month_center=87.0;
+        let column_width=19.0;
+        let column_x=|col:usize|month_center+(col as f32-3.0)*column_width;
         c.centered_text(45.0,80.0,"‹",14.0,W::Regular,muted,H::Center);
-        c.centered_text(87.0,80.0,&format!("{}年{}月",month.year(),month.month()),9.5,W::Regular,theme::GRAY,H::Center);
+        c.centered_text(month_center,80.0,&format!("{}年{}月",month.year(),month.month()),9.5,W::Regular,theme::GRAY,H::Center);
         c.centered_text(129.0,80.0,"›",14.0,W::Regular,muted,H::Center);
         for (x,next) in [(38.0,false),(122.0,true)] {
             if c.hit(x,72.0,14.0,16.0,("calendar-month",next)).clicked(){
@@ -230,7 +233,7 @@ impl App {
                 if let Some(date)=date{self.select_calendar_day(date);}
             }
         }
-        for (i,label) in ["一","二","三","四","五","六","日"].iter().enumerate(){c.centered_text(34.0+i as f32*17.5,98.0,label,9.0,W::Regular,muted,H::Center);}
+        for (i,label) in ["一","二","三","四","五","六","日"].iter().enumerate(){c.centered_text(column_x(i),98.0,label,9.0,W::Regular,muted,H::Center);}
         let work_source=Source::Calendar(self.calendar.config.as_ref().map(|cfg|cfg.provider));
         let work=if self.calendar.view.loaded==Some(self.calendar.view.month){&self.calendar.view.events}else{&self.calendar.events};
         let work=work.iter().map(|event|(event,work_source));
@@ -239,9 +242,9 @@ impl App {
         for (event,source) in work.chain(mail){for date in calendar::month_grid(self.calendar.view.month){if occurs_on(event,date){dots.entry(date).or_default().push(source);}}}
         let dots:std::collections::HashMap<_,_>=dots.into_iter().map(|(date,sources)|(date,marker_colors(&sources))).collect();
         for (i,date) in calendar::month_grid(self.calendar.view.month).iter().enumerate() {
-            let x=34.0+(i%7) as f32*17.5;let y=114.0+(i/7) as f32*16.5;
+            let x=column_x(i%7);let y=114.0+(i/7) as f32*16.5;
             let selected=*date==self.calendar.view.day;
-            let hit=c.hit(x-8.75,y-7.0,17.5,16.5,("calendar-day",date));
+            let hit=c.hit(x-column_width/2.0,y-7.0,column_width,16.5,("calendar-day",date));
             if selected || hit.hovered(){c.circle(x,y-0.6,6.3,if selected{accent}else{Color32::from_gray(36)});}
             if *date==today && !selected{c.ring(x,y-0.6,6.3,0.8,accent);}
             let color=if selected{theme::WHITE}else if date.month()!=self.calendar.view.month.month(){Color32::from_gray(82)}else{Color32::from_gray(219)};

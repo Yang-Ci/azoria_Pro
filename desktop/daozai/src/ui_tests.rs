@@ -2119,8 +2119,15 @@ fn calendar_dates_are_readable_and_source_labels_do_not_take_a_second_line() {
     let date=h.shapes.iter().find_map(|s|match &s.shape{egui::Shape::Text(t) if t.galley.text()=="15"=>Some(t),_=>None}).expect("月历应显示日期");
     assert!(date.galley.job.sections[0].format.font_id.size>=10.0,"日期数字需要明显放大");
     let date_rect=|label:&str|h.shapes.iter().find_map(|s|match &s.shape{egui::Shape::Text(t) if t.galley.text()==label=>Some(t.visual_bounding_rect()),_=>None}).expect("日期应可见");
-    let (ten,eleven,seventeen)=(date_rect("10"),date_rect("11"),date_rect("17"));
-    assert!(eleven.left()-ten.right()>=6.0,"相邻日期需要横向留白：{ten:?} {eleven:?}");
+    // 2026 年 11 月的这两周覆盖全部七列，包括连续的两位数日期。
+    for monday in [9,16] {
+        for day in monday..monday+6 {
+            let left=date_rect(&day.to_string());
+            let right=date_rect(&(day+1).to_string());
+            assert!(right.left()-left.right()>=6.0,"相邻日期需要横向留白：{left:?} {right:?}");
+        }
+    }
+    let (ten,seventeen)=(date_rect("10"),date_rect("17"));
     assert!(seventeen.top()-ten.bottom()>=7.0,"相邻周需要纵向留白：{ten:?} {seventeen:?}");
     assert!(!h.shapes.iter().any(|s|matches!(&s.shape,egui::Shape::Text(t) if t.galley.text()=="飞书" || t.galley.text().starts_with("邮件 · "))),"来源应使用标题前的 Logo，详细文字保留在悬停提示中");
 }
