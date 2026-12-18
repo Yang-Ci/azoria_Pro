@@ -402,6 +402,7 @@ if (hasInstanceLock) void app.whenReady().then(async () => {
   ipcMain.handle("brightness-link:delete-scene", (_event, id) => changedLink(() => brightnessLink.deleteScene(id)))
 
   ipcMain.handle("usage:touch", (_event, index?: number) => touchUsage.snapshot(Number.isInteger(index) ? index : 0))
+  ipcMain.handle("usage:token-activity", () => codexQuota.tokenActivity())
   ipcMain.handle("usage:codex", () => codexQuota.collect())
   ipcMain.handle("usage:providers", () => usageProviders.list())
   ipcMain.handle("usage:save-provider", (_event, input: ApiProviderInput) => usageProviders.save(input))

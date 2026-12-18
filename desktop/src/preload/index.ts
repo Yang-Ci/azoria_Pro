@@ -44,6 +44,7 @@ const api: DesktopApi = {
   },
   usage: {
     touch: (index?: number) => ipcRenderer.invoke("usage:touch", index),
+    tokenActivity: () => ipcRenderer.invoke("usage:token-activity"),
     codex: () => ipcRenderer.invoke("usage:codex"),
     providers: () => ipcRenderer.invoke("usage:providers"),
     saveProvider: (input: ApiProviderInput) => ipcRenderer.invoke("usage:save-provider", input),

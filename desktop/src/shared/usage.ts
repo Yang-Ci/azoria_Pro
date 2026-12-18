@@ -87,7 +87,13 @@ export interface ApiProviderState {
   checkedAt: string | null
 }
 
+export interface TokenActivity {
+  days: Record<string, number>
+  incomplete: boolean
+}
+
 export interface UsageApi {
+  tokenActivity(): Promise<TokenActivity>
   touch(index?: number): Promise<import("./touch-usage").TouchUsageStatus>
   codex(): Promise<CodexQuotaData>
   providers(): Promise<ApiProviderState[]>

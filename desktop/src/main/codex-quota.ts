@@ -1,7 +1,8 @@
+import { TokenActivityIndex } from "./token-activity"
 import { homedir } from "node:os"
 import path from "node:path"
 import { mkdir, open, readFile, readdir, rename, stat, writeFile } from "node:fs/promises"
-import type { CodexQuotaData, CodexQuotaSnapshot, QuotaHistoryPoint, QuotaWindow } from "../shared/usage"
+import type { TokenActivity, CodexQuotaData, CodexQuotaSnapshot, QuotaHistoryPoint, QuotaWindow } from "../shared/usage"
 import { RESET_TOLERANCE_SECONDS } from "../shared/quota-history"
 
 const MAX_FILES = 50
@@ -85,8 +86,19 @@ export class CodexQuotaService {
     return this.pending
   }
 
-  private async collectData(): Promise<CodexQuotaData> {
+  private readonly activity = new TokenActivityIndex()
+  private indexing: Promise<TokenActivity> | null = null
+
+  tokenActivity(): Promise<TokenActivity> {
+    if (this.indexing) return this.indexing
     const warnings: string[] = []
+    this.indexing = this.sessions(warnings)
+      .then(files => this.activity.collect(files, warnings.length > 0))
+      .finally(() => { this.indexing = null })
+    return this.indexing
+  }
+
+  private async sessions(warnings: string[]) {
     const candidates: { file: string; modified: number }[] = []
     const walk = async (folder: string): Promise<void> => {
       let entries
@@ -99,11 +111,17 @@ export class CodexQuotaService {
         const file = path.join(folder, entry.name)
         if (entry.isDirectory()) await walk(file)
         else if (entry.isFile() && entry.name.endsWith(".jsonl")) {
-          try { candidates.push({ file, modified: (await stat(file)).mtimeMs }) } catch { /* A session may be moved while scanning. */ }
+          try { candidates.push({ file, modified: (await stat(file)).mtimeMs }) } catch { warnings.push("部分会话文件无法读取，已使用其他可读文件。") }
         }
       }
     }
     await Promise.all([walk(path.join(this.root, "sessions")), walk(path.join(this.root, "archived_sessions"))])
+    return candidates
+  }
+
+  private async collectData(): Promise<CodexQuotaData> {
+    const warnings: string[] = []
+    const candidates = await this.sessions(warnings)
     candidates.sort((left, right) => right.modified - left.modified)
     const latest = new Map<string, CodexQuotaSnapshot>()
     for (const { file } of candidates.slice(0, MAX_FILES)) {

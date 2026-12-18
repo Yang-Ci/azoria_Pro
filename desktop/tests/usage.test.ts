@@ -367,3 +367,53 @@ test("in-flight results cannot overwrite a provider edited while the request run
     assert.equal(result.snapshot, null)
   })
 }))
+
+test("Token activity groups local days across active and archived sessions, ignoring repeated cumulative totals", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "yc-activity-"))
+  try {
+    const active = path.join(root, "sessions", "2026", "10")
+    const archive = path.join(root, "archived_sessions")
+    await mkdir(active, { recursive: true })
+    await mkdir(archive)
+    const service = new CodexQuotaService(root, root)
+    const event = (day: number, total: number, last: number) => JSON.stringify({
+      type: "event_msg", timestamp: new Date(2026, 9, day, 0, 3).toISOString(),
+      payload: { type: "token_count", info: {
+        total_token_usage: { total_tokens: total }, last_token_usage: { total_tokens: last },
+      } },
+    })
+    await writeFile(path.join(active, "a.jsonl"), [
+      event(1, 1000, 10), event(1, 1000, 10), event(1, 1020, 20),
+      "not json", event(2, 1050, 30), event(2, 5, 5), event(2, -1, 1),
+    ].join("\n"))
+    await writeFile(path.join(archive, "b.jsonl"), event(1, 100, 100) + "\n")
+    const expected = { days: { "2026-10-01": 130, "2026-10-02": 35 }, incomplete: false }
+    const first = service.tokenActivity()
+    assert.equal(service.tokenActivity(), first)
+    assert.deepEqual(await first, expected)
+    assert.deepEqual(await service.tokenActivity(), expected)
+  } finally { await rm(root, { recursive: true, force: true }) }
+})
+
+test("Token activity resumes partial writes, skips large lines and drops removed sessions", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "yc-activity-"))
+  try {
+    const sessions = path.join(root, "sessions")
+    await mkdir(sessions)
+    const file = path.join(sessions, "stream.jsonl")
+    const service = new CodexQuotaService(root, root)
+    const sample = (total: number) => JSON.stringify({
+      type: "event_msg", timestamp: new Date(2026, 0, 1).toISOString(),
+      payload: { type: "token_count", info: { total_token_usage: { total_tokens: total } } },
+    })
+    const next = sample(30)
+    await writeFile(file, "x".repeat(300000) + "\n" + sample(10) + "\n" + next.slice(0, -3))
+    assert.deepEqual((await service.tokenActivity()).days, { "2026-01-01": 10 })
+    await writeFile(file, next.slice(-3) + "\n", { flag: "a" })
+    assert.deepEqual((await service.tokenActivity()).days, { "2026-01-01": 30 })
+    await writeFile(file, sample(4))
+    assert.deepEqual((await service.tokenActivity()).days, { "2026-01-01": 4 })
+    await rm(file)
+    assert.deepEqual((await service.tokenActivity()).days, {})
+  } finally { await rm(root, { recursive: true, force: true }) }
+})

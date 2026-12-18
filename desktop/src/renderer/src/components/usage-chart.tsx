@@ -32,7 +32,7 @@ export function UsageChart({ points, label, unit, percent = false }: { points: C
       <defs><linearGradient id={id} x1="0" x2="0" y1="0" y2="1"><stop offset="0%" stopColor="var(--primary)" stopOpacity="0.2" /><stop offset="100%" stopColor="var(--primary)" stopOpacity="0" /></linearGradient></defs>
       {[0, 0.5, 1].map((fraction) => {
         const y = bottom - fraction * (bottom - top)
-        return <g key={fraction}><line x1={left} x2={right} y1={y} y2={y} stroke="currentColor" className="text-border" strokeDasharray="4 5" /><text x={left - 8} y={y + 4} textAnchor="end" fill="currentColor" className="text-muted-foreground" fontSize="10">{formatAmount(maximum * fraction, percent ? "%" : "tokens")}</text></g>
+        return <g key={fraction}><line x1={left} x2={right} y1={y} y2={y} stroke="currentColor" className="text-border" strokeDasharray="4 5" /><text x={left - 8} y={y + 4} textAnchor="end" fill="currentColor" className="text-muted-foreground" fontSize="15">{formatAmount(maximum * fraction, percent ? "%" : "tokens")}</text></g>
       })}
       <path d={`${path} L${coordinates.at(-1)!.x},${bottom} L${coordinates[0]!.x},${bottom} Z`} fill={`url(#${id})`} />
       <path d={path} fill="none" stroke="var(--primary)" strokeWidth="2" strokeLinejoin="round" />
@@ -44,8 +44,8 @@ export function UsageChart({ points, label, unit, percent = false }: { points: C
         const closest = coordinates.reduce((previous, point) => Math.abs(point.x - x) < Math.abs(previous.x - x) ? point : previous)
         setHovered(closest.index)
       }} />
-      <text x={left} y={height - 5} fill="currentColor" className="text-muted-foreground" fontSize="10">{time(first.timestamp)}</text>
-      {points.length > 1 ? <text x={right} y={height - 5} textAnchor="end" fill="currentColor" className="text-muted-foreground" fontSize="10">{time(last.timestamp)}</text> : null}
+      <text x={left} y={height - 5} fill="currentColor" className="text-muted-foreground" fontSize="15">{time(first.timestamp)}</text>
+      {points.length > 1 ? <text x={right} y={height - 5} textAnchor="end" fill="currentColor" className="text-muted-foreground" fontSize="15">{time(last.timestamp)}</text> : null}
     </svg>
     <input className="mt-1 h-3 w-full accent-primary" type="range" min={0} max={Math.max(0, points.length - 1)} value={hovered ?? points.length - 1} onChange={(event) => setHovered(Number(event.target.value))} aria-label={`查看${label}采样点`} disabled={points.length < 2} />
   </div>
