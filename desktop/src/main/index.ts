@@ -2,7 +2,7 @@ import { createHmac } from "node:crypto"
 import path from "node:path"
 import { execFile } from "node:child_process"
 import { app, BrowserWindow, dialog, globalShortcut, ipcMain, Menu, nativeImage, Notification, powerMonitor, safeStorage, screen, Tray, type OpenDialogOptions } from "electron"
-import type { ControlRequest } from "../shared/contracts"
+import type { ControlRequest, MusicSnapshot } from "../shared/contracts"
 import type { ApiProviderInput } from "../shared/usage"
 import { loadConfig, saveDisplayPreference } from "./config"
 import { DiagnosticsController } from "./diagnostics"
@@ -11,7 +11,9 @@ import { LanController } from "./lan"
 import { LocalLogger } from "./logger"
 import { MonitorController } from "./monitor"
 import { WallpaperManager } from "./wallpaper"
+import { MiniPlayerWindow } from "./mini-player"
 import { MusicManager } from "./music"
+import { MusicCoverCache } from "./music-cover-cache"
 import { TouchSleepManager } from "./touch-sleep"
 import { DisplayPowerManager } from "./display-power"
 import { SharedDisplayManager } from "./shared-displays"
@@ -85,8 +87,9 @@ function createWindow(): BrowserWindow {
     minWidth: 880,
     minHeight: 640,
     backgroundColor: "#000000",
-    titleBarStyle: "hiddenInset",
-    trafficLightPosition: { x: 18, y: 18 },
+    ...(process.platform === "linux"
+      ? { frame: false }
+      : { titleBarStyle: "hiddenInset" as const, trafficLightPosition: { x: 18, y: 18 } }),
     webPreferences: {
       preload: path.join(__dirname, "../preload/index.js"),
       contextIsolation: true,
@@ -97,6 +100,13 @@ function createWindow(): BrowserWindow {
     },
   })
   mainWindow = window
+  if (process.platform === "linux") {
+    window.removeMenu()
+    const reportState = () => window.webContents.send("desktop:maximized", window.isMaximized())
+    window.on("maximize", reportState)
+    window.on("unmaximize", reportState)
+    window.webContents.on("did-finish-load", reportState)
+  }
   window.on("close", (event) => {
     if (!quitting && tray && preferences?.snapshot().closeToTray) { event.preventDefault(); window.hide() }
   })
@@ -209,8 +219,35 @@ if (hasInstanceLock) void app.whenReady().then(async () => {
     isDevelopment
       ? path.resolve(app.getAppPath(), "sidecar/target/release", process.platform === "win32" ? "azoria-ddc-sidecar.exe" : "azoria-ddc-sidecar")
       : path.join(process.resourcesPath, "sidecar", process.platform === "win32" ? "azoria-ddc-sidecar.exe" : "azoria-ddc-sidecar"),
+    undefined,
+    new MusicCoverCache(path.join(app.getPath("userData"), "music-covers-v1")),
   )
-  music.startPolling()
+  const mini = new MiniPlayerWindow(isDevelopment, () => {
+    showWindow()
+    const contents = mainWindow?.webContents
+    if (!contents) return
+    const openMusic = () => contents.send("music:open-page")
+    if (contents.isLoadingMainFrame()) contents.once("did-finish-load", openMusic)
+    else openMusic()
+  })
+  const musicListeners = new Set<Electron.WebContents>()
+  ipcMain.on("music:listen", ({ sender }, enabled) => {
+    if (sender !== mainWindow?.webContents && !mini.owns(sender)) return
+    if (enabled) musicListeners.add(sender)
+    else musicListeners.delete(sender)
+  })
+  let updateIslandMusic: ((snapshot: MusicSnapshot) => void) | undefined
+  music.startPolling(snapshot => {
+    updateIslandMusic?.(snapshot)
+    for (const sender of musicListeners) {
+      if (sender.isDestroyed()) musicListeners.delete(sender)
+      else sender.send("music:update", snapshot)
+    }
+  })
+  ipcMain.handle("music:mini", ({ sender }, action) => {
+    if (action === "open" && sender === mainWindow?.webContents) return mini.open()
+    return mini.action(sender, action)
+  })
   const codexQuota = new CodexQuotaService(app.getPath("userData"))
   const usageProviders = new UsageProviderStore(app.getPath("userData"), {
     available: () => safeStorage.isEncryptionAvailable()
@@ -271,16 +308,19 @@ if (hasInstanceLock) void app.whenReady().then(async () => {
   const touchFollowMode = preferencesManager.snapshot().touchFollowMode
   if (!touchFollowMode) await measureStartup("lan", () => lan.start())
   const requireTouchControl = () => { if (touchFollowMode) throw new Error("跟随模式下无法连接或配置 Touch，请先关闭跟随模式") }
+  const islandLevels = () => {
+    const connection = monitor.connectionSnapshot()
+    return { monitor: monitor.statusSnapshot(), brightnessPending: brightnessLink.adjustingBrightness, monitorName: connection.displayName, monitorAvailable: connection.transport !== "unavailable" && monitor.hasStatus() && !(displayPower.snapshot().off && connection.transport !== "internal-panel") }
+  }
   const islandSnapshot = async () => {
     const [musicSnapshot, usage] = await Promise.all([music.snapshot(), touchUsage.snapshot()])
-    const connection = monitor.connectionSnapshot()
-    return { music: musicSnapshot, usage, monitor: monitor.statusSnapshot(), monitorName: connection.displayName, monitorAvailable: connection.transport !== "unavailable" && monitor.hasStatus() && !(displayPower.snapshot().off && connection.transport !== "internal-panel"), startAtLogin: preferencesManager.snapshot().startAtLogin }
+    return { music: musicSnapshot, usage, ...islandLevels(), startAtLogin: preferencesManager.snapshot().startAtLogin }
   }
   const islandMonitor = (control: "brightness" | "volume", value: number) => {
     if (displayPower.snapshot().off && monitor.connectionSnapshot().transport !== "internal-panel") throw new Error("外接屏已熄灭，请先恢复外接屏")
     return brightnessLink.control({ control, value, final: true }, "desktop-ui")
   }
-  const island = new IslandWindow(app.getPath("userData"), isDevelopment, { snapshot: islandSnapshot, saveMemory, monitor: islandMonitor, music: request => music.control(request),
+  const island = new IslandWindow(app.getPath("userData"), isDevelopment, { snapshot: islandSnapshot, levels: islandLevels, saveMemory, monitor: islandMonitor, music: request => music.control(request),
     notify: (title, body, sound) => {
       if (tray) tray.displayBalloon({ title, content: body, iconType: "info", noSound: !sound })
       else if (Notification.isSupported()) new Notification({ title, body, silent: !sound }).show()
@@ -290,11 +330,13 @@ if (hasInstanceLock) void app.whenReady().then(async () => {
       if (!quitting) logger.warn("island.native_stopped", { message: "岛仔进程已退出，已保留信息岛偏好并安排重试" })
     },
   })
+  updateIslandMusic = snapshot => island.musicChanged(snapshot)
   function refreshTray(): void {
     if (!tray) return
     const state = brightnessLink.snapshot()
     tray.setContextMenu(Menu.buildFromTemplate([
       { label: "打开 YangCi", click: showWindow },
+      { label: "迷你播放器", click: () => mini.open() },
       { label: "隐藏到托盘", click: () => mainWindow?.hide() },
       ...(island.supported ? [{ label: "顶部信息岛", type: "checkbox" as const, checked: island.snapshot().enabled, click: () => { void island.update({ ...island.snapshot(), enabled: !island.snapshot().enabled }).then(refreshTray).catch(error => logger.error("island.update_failed", { error: String(error) })) } }] : []),
       ...(island.supported && island.snapshot().enabled && island.snapshot().style === "daozai" ? [{ label: "信息岛设置", click: () => island.openNativeSettings() }] : []),
@@ -333,6 +375,14 @@ if (hasInstanceLock) void app.whenReady().then(async () => {
   ipcMain.handle("island:monitor", async (event, control, value) => { assertIsland(event); if (!["brightness", "volume"].includes(control) || !Number.isInteger(value) || value < 0 || value > 100) throw new Error("无效显示器控制"); await islandMonitor(control, value) })
   ipcMain.handle("island:open-main", event => { assertIsland(event); showWindow() })
   ipcMain.handle("computer:snapshot", () => computer.snapshot())
+  ipcMain.on("desktop:window-action", ({ sender }, action) => {
+    const win = mainWindow
+    if (process.platform !== "linux" || !win || win.webContents !== sender) return
+    if (action === "minimize") win.minimize()
+    if (action === "maximize") win.isMaximized() ? win.unmaximize() : win.maximize()
+    if (action === "close") win.close()
+    if (action === "state") sender.send("desktop:maximized", win.isMaximized())
+  })
   ipcMain.handle("desktop:preferences", () => preferences!.snapshot())
   ipcMain.handle("desktop:update-preferences", (_event, input) => preferences!.update({ ...input, touchFollowMode }))
   ipcMain.handle("desktop:set-touch-follow-mode", async (_event, enabled) => {
@@ -437,8 +487,8 @@ if (hasInstanceLock) void app.whenReady().then(async () => {
   ipcMain.handle("touch-sleep:settings", () => ({ ...touchSleep.settings(), externalFollow: displayPower.snapshot().touchBacklight }))
   ipcMain.handle("touch-sleep:update", async (_event, input) => {
     const settings = await touchSleep.update(input)
-    await displayPower.sync()
-    return settings
+    if (displayPower.snapshot().linked) await displayPower.sync()
+    return { ...settings, externalFollow: displayPower.snapshot().touchBacklight }
   })
   ipcMain.handle("power:data", () => powerData.collect())
   ipcMain.handle("power:external-state", () => displayPower.snapshot())
@@ -478,6 +528,7 @@ if (hasInstanceLock) void app.whenReady().then(async () => {
   logger.info("desktop.startup_complete", { durationMs: Date.now() - startupStartedAt })
   windowReady = true
   createWindow()
+  if (process.argv.includes("--mini-player")) mini.open()
   await island.initialize()
   refreshTray()
   app.once("before-quit", () => island.dispose())

@@ -39,7 +39,7 @@ unsafe extern "C" {
         x: c_int, y: c_int, rects: *mut Rectangle, count: c_int, op: c_int, ordering: c_int);
 }
 
-pub struct Window { display: *mut c_void, window: c_ulong, last: Vec<Rectangle>, next_state_check: Instant }
+pub struct Window { fullscreen: std::sync::mpsc::Receiver<bool>, display: *mut c_void, window: c_ulong, last: Vec<Rectangle>, next_state_check: Instant }
 impl Window {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Option<Self> {
         let window = match cc.window_handle().ok()?.as_raw() {
@@ -59,7 +59,10 @@ impl Window {
             XChangeProperty(display, window, state, 4, 32, 2, hints.as_ptr().cast(), hints.len() as c_int);
             XFlush(display);
         }
-        Some(Self { display, window, last: Vec::new(), next_state_check: Instant::now() })
+        Some(Self { fullscreen: crate::linux_fullscreen::watch(window as u32), display, window, last: Vec::new(), next_state_check: Instant::now() })
+    }
+    pub fn fullscreen_change(&self) -> Option<bool> {
+        self.fullscreen.try_iter().last()
     }
     // A window manager can discard pre-map hints (or lose them after restarting).
     // Ask it to restore missing states once the window is mapped, and recheck later.
@@ -92,11 +95,14 @@ impl Window {
             if !missing.is_empty() { XFlush(self.display); }
         }
     }
-    pub fn cursor(&self, scale: f32) -> Option<(f32, f32)> {
+    // Query window-local coordinates even when the pointer is outside the input
+    // shape. GNOME may have moved our window below its panel after mapping.
+    pub fn cursor(&self, scale: f32) -> Option<(egui::Pos2, f32, bool)> {
         let (mut root, mut child, mut x, mut y, mut wx, mut wy, mut mask) = (0, 0, 0, 0, 0, 0, 0);
-        let ok = unsafe { XQueryPointer(self.display, XDefaultRootWindow(self.display), &mut root,
+        let ok = unsafe { XQueryPointer(self.display, self.window, &mut root,
             &mut child, &mut x, &mut y, &mut wx, &mut wy, &mut mask) };
-        (ok != 0).then_some((x as f32 / scale, y as f32 / scale))
+        (ok != 0).then_some((egui::pos2(wx as f32 / scale, wy as f32 / scale),
+            (y - wy) as f32 / scale, mask & 0x700 != 0))
     }
     pub fn update(&mut self, hit: egui::Rect, notice: Option<egui::Rect>, scale: f32) {
         self.ensure_window_state();
@@ -106,7 +112,11 @@ impl Window {
             width: (r.width() * scale).round().clamp(0.0, u16::MAX as f32) as u16,
             height: (r.height() * scale).round().clamp(0.0, u16::MAX as f32) as u16,
         };
-        let mut rects = vec![rect(hit)];
+        // Keep a zero-sized rectangle for the very first hidden frame so the
+        // default, full-window input shape is replaced immediately.
+        let mut rects = vec![if hit.is_positive() { rect(hit) } else {
+            Rectangle { x: 0, y: 0, width: 0, height: 0 }
+        }];
         if let Some(notice) = notice { rects.push(rect(notice)); }
         if self.last != rects {
             unsafe { XShapeCombineRectangles(self.display, self.window, 2, 0, 0,

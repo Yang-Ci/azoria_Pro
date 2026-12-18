@@ -1,6 +1,8 @@
 //! 经典蓝牙与低功耗蓝牙设备的连接状态和电量。
 
 use std::time::Duration;
+#[cfg(target_os = "linux")]
+mod linux;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Device {
@@ -44,6 +46,9 @@ fn device_kind(name: &str, classic: bool, class: Option<u32>) -> DeviceKind {
 }
 
 impl Device {
+    pub fn is_audio(&self) -> bool {
+        matches!(self.kind, DeviceKind::Bone | DeviceKind::Earbuds | DeviceKind::Headphones | DeviceKind::Speaker)
+    }
     /// 通知条正文：`名称 · 电量 80%`，设备没上报电量时只写名称。
     pub fn summary(&self) -> String {
         match self.battery {
@@ -54,24 +59,30 @@ impl Device {
 }
 
 /// 启动后台轮询，返回接收端。接收端断开后线程自行退出。
-#[cfg(windows)]
+#[cfg(any(windows,target_os="linux"))]
 pub fn spawn() -> std::sync::mpsc::Receiver<Vec<Device>> {
     let (tx, rx) = std::sync::mpsc::channel();
+    #[cfg(target_os="linux")]
+    let mut devices = linux::Devices::default();
     std::thread::Builder::new()
         .name("daozai-bluetooth".into())
         .spawn(move || loop {
-            if let Ok(found) = query() {
+            #[cfg(windows)]
+            let sample = query();
+            #[cfg(target_os="linux")]
+            let sample = devices.query();
+            if let Ok(found) = sample {
                 if tx.send(found).is_err() {
                     return;
                 }
             }
-            std::thread::sleep(Duration::from_secs(2));
+            std::thread::sleep(Duration::from_millis(if cfg!(target_os="linux") { 1200 } else { 2000 }));
         })
         .ok();
     rx
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows,target_os="linux")))]
 pub fn spawn() -> std::sync::mpsc::Receiver<Vec<Device>> {
     std::sync::mpsc::channel().1
 }

@@ -75,7 +75,7 @@ export function ApiProviderEditor({ initial, onClose, onSaved }: { initial: ApiP
         </fieldset>
         <p className="flex items-center gap-2 text-xs text-muted-foreground"><ShieldCheck className="size-4 shrink-0" />凭据经系统加密保存，查询结果保留在本机。</p>
         {error ? <p role="alert" className="rounded-md border border-destructive/30 bg-destructive/10 p-3 text-sm text-red-300">{error}</p> : null}
-        {testResult ? <p role="status" className="rounded-md border border-emerald-400/20 bg-emerald-400/5 p-3 text-sm text-emerald-300">{testResult}</p> : null}
+        {testResult ? <p role="status" className="rounded-md border border-primary/20 bg-primary/5 p-3 text-sm text-primary">{testResult}</p> : null}
         <div className="flex justify-end gap-2 border-t border-border pt-4"><Button type="button" variant="ghost" onClick={onClose} disabled={!!busy}>取消</Button><Button type="button" variant="outline" onClick={() => void test()} disabled={!!busy}>{busy === "test" ? <Loader2 className="animate-spin" /> : <FlaskConical />}测试连接</Button><Button type="submit" disabled={!!busy}>{busy === "save" ? <Loader2 className="animate-spin" /> : null}保存</Button></div>
       </form>
     </DialogContent>

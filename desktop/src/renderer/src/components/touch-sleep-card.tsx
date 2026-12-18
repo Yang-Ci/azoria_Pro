@@ -164,7 +164,7 @@ export function TouchSleepCard({ onMessage, showRotation = true }: { onMessage(m
           <RotateCw />{rotating ? "正在保存…" : "旋转 90°"}
         </Button>
       </div>}
-      {following && <p role="status" className="rounded-lg border border-cyan-400/20 p-3 text-sm text-cyan-200">Touch 当前跟随外接屏：提前亮屏、延后息屏。下方独立背光时段暂停使用，可在外接屏计划中调整联动。</p>}
+      {following && <p role="status" className="rounded-lg border border-cyan-400/20 p-3 text-sm text-cyan-200">Touch 跟随外接屏，独立背光时段已暂停。小屏自动息屏不会关闭外接屏，仍可在 Touch 电源页手动熄灭或恢复外接屏。</p>}
       <div className="flex items-center justify-between rounded-lg border border-white/10 p-4">
         <div>
           <Label htmlFor={`${id}-enabled`}>启用定时息屏</Label>
@@ -186,12 +186,12 @@ export function TouchSleepCard({ onMessage, showRotation = true }: { onMessage(m
       </fieldset>
       <div className="grid grid-cols-[1fr_auto_1fr] items-end gap-3">
         <div className="space-y-2">
-          <Label htmlFor={`${id}-start`}>开始时间</Label>
+          <Label htmlFor={`${id}-start`}>Touch 熄屏时间</Label>
           <input id={`${id}-start`} type="time" value={start} disabled={blocked} onChange={(event) => setStart(event.target.value)} className="h-10 w-full rounded-md border border-white/10 bg-black px-3 text-sm outline-none focus:border-white/30" />
         </div>
         <span className="pb-2 text-sm text-zinc-600">至</span>
         <div className="space-y-2">
-          <Label htmlFor={`${id}-end`}>结束时间</Label>
+          <Label htmlFor={`${id}-end`}>Touch 亮屏时间</Label>
           <input id={`${id}-end`} type="time" value={end} disabled={blocked} onChange={(event) => setEnd(event.target.value)} className="h-10 w-full rounded-md border border-white/10 bg-black px-3 text-sm outline-none focus:border-white/30" />
         </div>
       </div>
@@ -209,7 +209,7 @@ export function TouchSleepCard({ onMessage, showRotation = true }: { onMessage(m
         </div>}
       </div>
       <div className="space-y-2 rounded-lg bg-white/[0.03] p-3 text-sm text-zinc-400">
-        <p>{following ? "独立计划（跟随期间不执行）：" : ""}{sleepWeekdaysText(settings.weekdays)} · {timeValue(settings.startMinutes)} 至{settings.startMinutes > settings.endMinutes ? "次日 " : " "}{timeValue(settings.endMinutes)}</p>
+        <p>{following ? "独立息屏时段（已暂停） · " : "息屏时段 · "}{sleepWeekdaysText(settings.weekdays)} · {timeValue(settings.startMinutes)} 至{settings.startMinutes > settings.endMinutes ? "次日 " : " "}{timeValue(settings.endMinutes)}</p>
         {paused && <p className="text-amber-300">假期暂停中，{settings.resumeDate} 00:00 恢复。</p>}
         {dirty && <p role="status" className="text-amber-300">更改尚未保存</p>}
       </div>

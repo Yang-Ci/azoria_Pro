@@ -9,6 +9,8 @@ import { BrowserWindow, screen } from "electron"
 import type { IslandSettings, IslandSettingsSnapshot, IslandSnapshot, MusicControlRequest } from "../shared/contracts"
 import { writeAtomicJson } from "./atomic-json"
 
+type IslandLevels = Pick<IslandSnapshot, "monitor" | "monitorName" | "monitorAvailable"> & { brightnessPending?: boolean }
+
 export function isIslandSupported(platform: NodeJS.Platform, session: string | undefined, display: string | undefined): boolean {
   return platform === "win32" || (platform === "linux" && session !== "wayland" && !!display)
 }
@@ -17,8 +19,11 @@ export function isIslandSupported(platform: NodeJS.Platform, session: string | u
 export class IslandWindow {
   private settings: IslandSettings = { enabled: false, displayId: "primary", style: "daozai" }
   private window?: BrowserWindow
-  private natives = new Map<string, { child: ChildProcessWithoutNullStreams; geometry: string; mirror: boolean }>()
+  private natives = new Map<string, { child: ChildProcessWithoutNullStreams; geometry: string; mirror: boolean; clockTop?: number }>()
   private nativeTimer?: NodeJS.Timeout
+  private levelsTimer?: NodeJS.Timeout
+  private lastLevels = ""
+  private lastTrack?: IslandSnapshot["music"]["track"]
   private retryTimer?: NodeJS.Timeout
   private retryDelay = 1000
   private nativePending = false
@@ -29,6 +34,7 @@ export class IslandWindow {
 
   constructor(private readonly userData: string, private readonly development: boolean, private readonly services?: {
     snapshot(): Promise<IslandSnapshot>
+    levels?(): IslandLevels
     monitor(control: "brightness" | "volume", value: number): Promise<unknown>
     music(request: MusicControlRequest): Promise<unknown>
     saveMemory?(title: string, detail: string): Promise<void>
@@ -98,6 +104,9 @@ export class IslandWindow {
 
   private stopNative(): void {
     clearInterval(this.nativeTimer); this.nativeTimer = undefined
+    clearInterval(this.levelsTimer); this.levelsTimer = undefined
+    this.lastTrack = undefined
+    this.lastLevels = ""
     const entries = [...this.natives.values()]; this.natives.clear()
     for (const { child } of entries) if (!child.killed) { child.stdin.end(); child.kill() }
   }
@@ -138,12 +147,13 @@ export class IslandWindow {
     this.retryDelay = Math.min(this.retryDelay * 2, 60000)
   }
 
-  private startNative(id: string, geometry: string, mirror: boolean): void {
+  private startNative(id: string, geometry: string, mirror: boolean, clockTop?: number): void {
     if (!this.services || !existsSync(this.nativePath())) return
     const args = ["--yangci-managed", ...(geometry ? [`--yangci-position=${geometry}`] : []), ...(mirror ? ["--yangci-mirror"] : [])]
+    if (clockTop !== undefined) args.push(`--yangci-clock=${clockTop}`)
     const env = { ...process.env, ...(process.platform === "linux" ? { WINIT_UNIX_BACKEND: "x11" } : {}), ...(mirror ? { DAOZAI_DATA_DIR: this.mirrorDirectory(id) } : {}) }
     const child = spawn(this.nativePath(), args, { windowsHide: true, stdio: ["pipe", "pipe", "pipe"], env })
-    this.natives.set(id, { child, geometry, mirror })
+    this.natives.set(id, { child, geometry, mirror, clockTop })
     child.stderr.resume()
     const stopped = () => {
       if (this.natives.get(id)?.child !== child) return
@@ -172,12 +182,44 @@ export class IslandWindow {
     })
   }
 
+  musicChanged({ track }: IslandSnapshot["music"]): void {
+    if (process.platform !== "linux" || !this.natives.size) return
+    const old = this.lastTrack
+    this.lastTrack = track
+    if (track?.title !== old?.title || track?.artist !== old?.artist || track?.status !== old?.status || track?.artworkUrl !== old?.artworkUrl) {
+      void this.publishNative()
+    }
+  }
+
+  private levelsKey({ monitor, monitorName, monitorAvailable, brightnessPending }: IslandLevels): string {
+    return JSON.stringify([monitorName, monitorAvailable, monitor?.brightness, monitor?.volume, !!brightnessPending])
+  }
+
+  // Only read cached values here. Never query DDC or resend artwork while dragging.
+  private publishLevels(): void {
+    if (!this.services?.levels) return
+    const target = [...this.natives.values()].find(entry => entry.clockTop !== undefined)
+    if (!target || target.child.stdin.destroyed || target.child.stdin.writableNeedDrain) return
+    const levels = this.services.levels()
+    const key = this.levelsKey(levels)
+    if (this.lastLevels === key) return
+    this.lastLevels = key
+    target.child.stdin.write(JSON.stringify({ command: "levels", ...levels }) + "\n")
+  }
+
   private publishNative = async (): Promise<void> => {
-      if (this.nativePending || !this.natives.size || !this.services) return
-      this.nativePending = true
-      try { const state = await this.services.snapshot(); const message = `${JSON.stringify(state)}\n`; for (const { child } of this.natives.values()) if (!child.stdin.destroyed && !child.stdin.writableNeedDrain) child.stdin.write(message) }
-      catch { /* Next tick retries the snapshot. */ }
-      finally { this.nativePending = false }
+    if (this.nativePending || !this.natives.size || !this.services) return
+    this.nativePending = true
+    try {
+      const state = await this.services.snapshot()
+      const message = JSON.stringify(state) + "\n"
+      for (const { child, clockTop } of this.natives.values()) {
+        if (child.stdin.destroyed || child.stdin.writableNeedDrain) continue
+        child.stdin.write(message)
+        if (clockTop !== undefined) this.lastLevels = this.levelsKey(state)
+      }
+    } catch { /* Next tick retries the snapshot. */ }
+    finally { this.nativePending = false }
   }
 
   private syncNative(): void {
@@ -189,20 +231,26 @@ export class IslandWindow {
     const displays = process.platform !== "linux" ? [primary] : ["all", "multiple"].includes(this.settings.displayId)
       ? (chosen.length ? [...chosen].sort((a, b) => Number(b.id === primary.id) - Number(a.id === primary.id)) : [primary])
       : [connected.find(display => String(display.id) === this.settings.displayId) ?? primary]
+    const useClock = process.platform === "linux" && process.env.XDG_CURRENT_DESKTOP?.toLowerCase().split(":").includes("gnome")
     const wanted = displays.map((display, index) => {
       const area = display.workArea
-      return { id: String(display.id), geometry: process.platform === "linux" ? `${area.x},${area.y},${area.width}` : "", mirror: index > 0 }
+      const clockTop = useClock && display.id === primary.id ? display.bounds?.y : undefined
+      return { id: String(display.id), clockTop, geometry: process.platform === "linux" ? `${area.x},${area.y},${area.width}` : "", mirror: index > 0 }
     })
     for (const [id, entry] of this.natives) {
       const next = wanted.find(display => display.id === id)
-      if (!next || next.geometry !== entry.geometry || next.mirror !== entry.mirror) {
+      if (!next || next.geometry !== entry.geometry || next.mirror !== entry.mirror || next.clockTop !== entry.clockTop) {
         this.natives.delete(id); if (!entry.child.killed) { entry.child.stdin.end(); entry.child.kill() }
       }
     }
     try {
-      for (const display of wanted) if (!this.natives.has(display.id)) this.startNative(display.id, display.geometry, display.mirror)
+      for (const display of wanted) if (!this.natives.has(display.id)) this.startNative(display.id, display.geometry, display.mirror, display.clockTop)
     } catch {
       this.retryNative(); return
+    }
+    if (useClock && this.services.levels && !this.levelsTimer) {
+      this.levelsTimer = setInterval(() => this.publishLevels(), 100)
+      this.levelsTimer.unref()
     }
     if (this.natives.size && !this.nativeTimer) { void this.publishNative(); this.nativeTimer = setInterval(() => void this.publishNative(), 2000); this.nativeTimer.unref() }
     else if (this.natives.size) void this.publishNative()

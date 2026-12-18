@@ -23,6 +23,7 @@ pub mod quota;
 mod quota_ui;
 mod pages;
 mod extras;
+mod feedback;
 mod pet;
 mod bar_layout;
 mod resident_settings;

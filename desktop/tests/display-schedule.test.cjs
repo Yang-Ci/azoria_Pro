@@ -398,3 +398,59 @@ test('a manual early-off still locks at the end of the workday after any input d
   await restored.sync(at(19, 18, 21))
   assert.deepEqual(f.calls, [4, 'off', 'lock'])
 })
+
+test('weekly follow ignores reverse links and backlight receipts but accepts manual Touch power over Wi-Fi and BLE', async t => {
+  const f = await fixture(t)
+  const { LanController } = load('main/lan.ts')
+  const { handleRequest } = load('renderer/src/ble.ts', '\nexport { handleRequest }')
+  const now = at(19, 12, 39)
+  const week = Array.from({ length: 7 }, () => [{ startMinutes: 535, endMinutes: 1086 }])
+  f.sleep.settings = () => ({ enabled: true, active: true, startMinutes: 535, endMinutes: 1086 })
+  assert.equal(f.power.snapshot(now).scheduleActive, false)
+  const initial = await f.power.updateSchedule({ revision: 0, enabled: true, week,
+    touchFollow: true, touchWakeLeadMinutes: 0, touchSleepDelayMinutes: 0, activityDelayMinutes: 10 }, now)
+  assert.equal(initial.touchBacklight.awake, true)
+  const command = action => f.power.control(action, now)
+  const lan = new LanController('power-test', {}, undefined, undefined, f.sleep, undefined, undefined, undefined, undefined, { control: command })
+  const wifi = async action => {
+    let status
+    const req = { method: 'POST', url: '/v1/power/control', socket: { remoteAddress: '192.168.1.99' },
+      async *[Symbol.asyncIterator]() { yield JSON.stringify({ action }) } }
+    await lan.handleHttp(req, { writeHead: code => { status = code }, end: () => {} })
+    return status
+  }
+  const previous = global.window
+  const sign = text => require('node:crypto').createHmac('sha256','power-test').update(text).digest('hex').slice(0,16)
+  global.window = { azoria: { security: { sign: async text => sign(text) }, power: { externalControl: command } } }
+  t.after(() => { global.window = previous; lan.stop() })
+  const ble = async (id, action) => {
+    let response
+    const request = 'Q|0123456789abcdef|' + id + '|W|' + action
+    await handleRequest(request + '|' + sign(request), {
+      writeValueWithResponse: async bytes => { response = new TextDecoder().decode(bytes) },
+    }, async () => {}, async () => {}, async () => {})
+    return response.split('|')[3]
+  }
+  assert.equal(await wifi('link-on'), 400)
+  f.power.reportBacklight('abcdef012345/1234abcd/1/0/0', 'wifi', now)
+  assert.equal((await f.power.sync(now)).off, false)
+  assert.deepEqual(f.calls, [])
+  assert.equal(await wifi('off'), 200)
+  const off = f.power.snapshot(now)
+  assert.equal(off.off, true)
+  assert.equal(off.touchBacklight.awake, false)
+  assert.equal(off.override.until, +at(19, 18, 6))
+  assert.equal(await ble(1, 'link-on'), 'E')
+  assert.equal(await wifi('link-off'), 200)
+  assert.deepEqual(f.power.snapshot(now).override, off.override)
+  assert.equal((await f.power.sync(now)).off, true)
+  assert.equal(await ble(2, 'on'), 'W')
+  assert.deepEqual(f.calls, [4, 'off', 1, 'on'])
+  assert.deepEqual(f.power.snapshot(now).schedule, initial.schedule)
+  assert.equal(f.power.snapshot(now).touchBacklight.awake, true)
+  assert.equal((await f.power.sync(at(19, 18, 5))).off, false)
+  assert.equal((await f.power.sync(at(19, 18, 6))).touchBacklight.awake, false)
+  assert.equal((await f.power.sync(at(20, 8, 54))).off, true)
+  assert.equal((await f.power.sync(at(20, 8, 55))).touchBacklight.awake, true)
+  assert.deepEqual(f.calls, [4, 'off', 1, 'on', 4, 'off', 1, 'on'])
+})

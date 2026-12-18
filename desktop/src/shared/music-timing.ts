@@ -13,6 +13,13 @@ export const playbackTime: PlaybackTimeSource = {
 // Display pre-reading is independent of the actual playback/seek position.
 export const lyricLookAheadMs = 350
 
+// The desktop fade reaches full emphasis just after the line boundary.
+// Paused frames and progress previews use the exact lyric timestamp.
+export function desktopLyricPosition(track: MusicTrack, positionMs: number, offsetMs: number, seeking: boolean): number {
+  const lead = !seeking && track.status === "playing" ? 120 * track.playbackRate : 0
+  return positionMs + offsetMs + lead
+}
+
 export class MusicPlaybackTimeline {
   private readonly anchors = new WeakMap<MusicTrack, { positionMs: number; at: number }>()
 

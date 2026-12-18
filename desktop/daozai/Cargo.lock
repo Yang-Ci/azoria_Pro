@@ -488,6 +488,7 @@ dependencies = [
  "image",
  "imap",
  "keyring",
+ "libc",
  "mailparse",
  "memmap2",
  "native-tls",
@@ -499,6 +500,7 @@ dependencies = [
  "ureq",
  "url",
  "windows",
+ "x11rb",
 ]
 
 [[package]]

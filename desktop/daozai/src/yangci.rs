@@ -33,17 +33,27 @@ impl Bridge {
         Self { rx, display: DisplayStatus { name:"等待 YangCi".into(), ..Default::default() }, media: NowPlaying::default(), usage: Value::Null, error:None, settings_requested:false, autostart:None, artwork_key: String::new() }
     }
     pub fn poll(&mut self) -> Option<Lyrics> {
-        let mut latest=None;
-        while let Ok(value)=self.rx.try_recv(){if let Some(error)=value["notice"].as_str().or_else(||value["error"].as_str()){self.error=Some(error.to_string());}else if value["command"].as_str()==Some("open-settings"){self.settings_requested=true;}else{latest=Some(value);}}
+        let mut latest: Option<Value> = None;
+        while let Ok(mut value) = self.rx.try_recv() {
+            if let Some(error) = value["notice"].as_str().or_else(||value["error"].as_str()) {
+                self.error = Some(error.to_string());
+            } else if value["command"] == "open-settings" {
+                self.settings_requested = true;
+            } else if value["command"] == "levels" {
+                // A slider update must never reset the media timeline or lyrics.
+                if let Some(state) = latest.as_mut() {
+                    for key in ["monitor","monitorName","monitorAvailable","brightnessPending"] { state[key] = value[key].take(); }
+                } else {
+                    self.update_display(&value);
+                }
+            } else {
+                latest = Some(value);
+            }
+        }
         let value=latest?;
         self.usage=value["usage"].clone();
         self.autostart=value["startAtLogin"].as_bool();
-        let monitor=&value["monitor"];
-        self.display=DisplayStatus { name:value["monitorName"].as_str().unwrap_or("显示器").to_string(),
-            brightness:monitor["brightness"].as_u64().unwrap_or(0).min(100) as u32,
-            volume:monitor["volume"].as_u64().unwrap_or(0).min(100) as u32,
-            available:value["monitorAvailable"].as_bool().unwrap_or(false),
-            api_balance:if self.usage["usageApiAvailable"].as_bool().unwrap_or(false) {format!("{} 余额 {}{} {}{}",self.usage["usageApiName"].as_str().unwrap_or("API"),self.usage["usageApiCompact"].as_str().unwrap_or("--"),self.usage["usageApiScale"].as_str().unwrap_or(""),self.usage["usageApiUnit"].as_str().unwrap_or(""),if self.usage["usageApiStale"].as_bool().unwrap_or(false){" · 数据较旧"}else{""})} else {String::new()} };
+        self.update_display(&value);
         let track=&value["music"]["track"];
         if track.is_null() { self.media=NowPlaying::default(); self.artwork_key.clear(); return Some(Lyrics::default()); }
         let art=track["artworkUrl"].as_str().unwrap_or("");
@@ -66,6 +76,15 @@ impl Bridge {
         self.media.playback_type=MediaKind::Music;
         let lines=value["music"]["lines"].as_array().into_iter().flatten().filter_map(|line|Some(LyricsLine {t:(line["timeMs"].as_f64()? / 1000.0) as f32,text:line["text"].as_str()?.to_string()})).collect::<Vec<_>>();
         Some(Lyrics {synced:!lines.is_empty(),lines})
+    }
+    fn update_display(&mut self, value: &Value) {
+        let monitor=&value["monitor"];
+        self.display=DisplayStatus { name:value["monitorName"].as_str().unwrap_or("显示器").to_string(),
+            brightness_pending:value["brightnessPending"].as_bool().unwrap_or(false),
+            brightness:monitor["brightness"].as_u64().unwrap_or(0).min(100) as u32,
+            volume:monitor["volume"].as_u64().unwrap_or(0).min(100) as u32,
+            available:value["monitorAvailable"].as_bool().unwrap_or(false),
+            api_balance:if self.usage["usageApiAvailable"].as_bool().unwrap_or(false) {format!("{} 余额 {}{} {}{}",self.usage["usageApiName"].as_str().unwrap_or("API"),self.usage["usageApiCompact"].as_str().unwrap_or("--"),self.usage["usageApiScale"].as_str().unwrap_or(""),self.usage["usageApiUnit"].as_str().unwrap_or(""),if self.usage["usageApiStale"].as_bool().unwrap_or(false){" · 数据较旧"}else{""})} else {String::new()} };
     }
     fn send(value: Value) { let mut out=std::io::stdout().lock(); let _=writeln!(out,"{value}"); let _=out.flush(); }
     pub fn save_memory(&self, title: &str, detail: &str) {
@@ -98,6 +117,15 @@ mod tests {
         assert_eq!(bridge.display.brightness,63);assert_eq!(bridge.display.volume,24);assert_eq!(bridge.display.api_balance,"API 余额 12.30 元");
         assert_eq!(bridge.media.title,"歌曲");assert!(bridge.media.playing);assert_eq!(bridge.media.position,1.2);assert_eq!(bridge.autostart,Some(true));
         assert_eq!(lyrics.lines[0].t,1.0);assert_eq!(lyrics.lines[0].text,"第一句");
+        tx.send(json!({"command":"levels","brightnessPending":true,"monitorAvailable":true,"monitor":{"brightness":63,"volume":24}})).unwrap();
+        assert!(bridge.poll().is_none());
+        assert!(bridge.display.brightness_pending);
+        tx.send(json!({"command":"levels","monitorName":"外接屏","monitorAvailable":true,"monitor":{"brightness":87,"volume":16}})).unwrap();
+        assert!(bridge.poll().is_none());
+        assert_eq!(bridge.display.brightness,87);
+        assert!(!bridge.display.brightness_pending);
+        assert_eq!(bridge.media.title,"歌曲");
+        assert!(bridge.usage["usageApiAvailable"].as_bool().unwrap());
         tx.send(json!({"error":"控制失败"})).unwrap();assert!(bridge.poll().is_none());assert_eq!(bridge.error.as_deref(),Some("控制失败"));
         tx.send(json!({"command":"open-settings"})).unwrap();assert!(bridge.poll().is_none());assert!(bridge.settings_requested);
     }

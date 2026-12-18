@@ -486,6 +486,9 @@ export interface DesktopApi {
   }
   computer: { snapshot(): Promise<ComputerSnapshot> }
   desktop: {
+    frameless: boolean
+    windowAction(action: "minimize" | "maximize" | "close"): void
+    onMaximized(callback: (maximized: boolean) => void): () => void
     preferences(): Promise<DesktopPreferencesSnapshot>
     updatePreferences(input: DesktopPreferences): Promise<DesktopPreferencesSnapshot>
     setTouchFollowMode(enabled: boolean): Promise<void>
@@ -503,6 +506,10 @@ export interface DesktopApi {
   }
   usage: UsageApi
   music: {
+    openMini(): Promise<void>
+    miniAction(action: "state" | "pin" | "expand" | "close"): Promise<boolean>
+    onOpenPage(callback: () => void): () => void
+    onUpdate(callback: (snapshot: MusicSnapshot) => void): () => void
     snapshot(): Promise<MusicSnapshot>
     calibrate(positionMs: number): Promise<MusicSnapshot>
     control(request: MusicControlRequest): Promise<MusicSnapshot>

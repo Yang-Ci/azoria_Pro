@@ -1,3 +1,4 @@
+import type { CatalogMetadata, MusicCoverCache } from "./music-cover-cache"
 import { execFile } from "node:child_process"
 import { createHash } from "node:crypto"
 import { existsSync } from "node:fs"
@@ -14,8 +15,7 @@ const requestHeaders = {
 interface SidecarResponse { ok: boolean; result?: unknown; error?: string }
 interface CachedLyrics { provider: MusicSnapshot["provider"]; lines: LyricLine[]; plainText: string; matchedTitle: string; matchedArtist: string }
 interface PlaybackClock { key: string; positionMs: number; updatedAt: number; monotonicAt: number; playbackRate: number; status: MusicTrack["status"]; source: MusicTrack["positionSource"] }
-interface ArtworkCache { url: string; checkedAt: number }
-interface CatalogMetadata { durationMs: number; artworkUrl: string }
+interface ArtworkCache { url: string; retryAt: number; failures: number }
 
 const noControls: MusicControls = { play: false, pause: false, previous: false, next: false, seek: false, shuffle: false, repeat: false }
 
@@ -54,6 +54,7 @@ function sourceLabel(source: MusicTrack["source"]): string {
 
 export function parseSyncedLyrics(raw: string): LyricLine[] {
   const lines: LyricLine[] = []
+  const offset = Number(raw.match(/\[offset:\s*([+-]?\d{1,6})\s*\]/i)?.[1] ?? 0)
   for (const row of raw.replace(/\r/g, "").split("\n")) {
     const timestamps = [...row.matchAll(/\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?\]/g)]
     if (!timestamps.length) continue
@@ -61,7 +62,7 @@ export function parseSyncedLyrics(raw: string): LyricLine[] {
     if (!content) continue
     for (const match of timestamps) {
       const fraction = (match[3] ?? "0").padEnd(3, "0").slice(0, 3)
-      lines.push({ timeMs: Number(match[1]) * 60_000 + Number(match[2]) * 1000 + Number(fraction), text: content })
+      lines.push({ timeMs: Math.max(0, Number(match[1]) * 60_000 + Number(match[2]) * 1000 + Number(fraction) - offset), text: content })
     }
   }
   return lines.sort((left, right) => left.timeMs - right.timeMs)
@@ -143,12 +144,21 @@ async function fetchJson(url: string, init?: RequestInit): Promise<unknown> {
   }
 }
 
+// Prefer the right recording when studio, live and edited versions share a name.
+function recordingScore(track: MusicTrack, title: string, artist: string, album: string, durationMs: number) {
+  const score = matchScore(track, title, artist)
+  if (score < 6) return score
+  const delta = Math.abs(track.durationMs - durationMs)
+  const length = !track.durationMs || !durationMs ? 0 : delta <= 2000 ? 3 : delta > 10000 ? -10 : -1
+  return score + length + (album && normalized(album) === normalized(track.album) ? 2 : 0)
+}
+
 async function fromLrclib(track: MusicTrack): Promise<CachedLyrics | null> {
   const query = new URLSearchParams({ track_name: track.title, artist_name: track.artist })
   const payload = await fetchJson(`https://lrclib.net/api/search?${query}`)
   if (!Array.isArray(payload)) return null
   const candidates = payload.filter((entry): entry is Record<string, unknown> => Boolean(entry && typeof entry === "object"))
-    .map((entry) => ({ entry, score: matchScore(track, text(entry.trackName), text(entry.artistName)) }))
+    .map((entry) => ({ entry, score: recordingScore(track, text(entry.trackName), text(entry.artistName), text(entry.albumName), Number(entry.duration) * 1000) }))
     .sort((left, right) => right.score - left.score)
   const best = candidates[0]
   if (!best || best.score < 6) return null
@@ -185,7 +195,7 @@ async function fromNetease(track: MusicTrack): Promise<CachedLyrics | null> {
   const candidates = songs.map((song) => {
     const artists = Array.isArray(song.artists) ? song.artists as Array<Record<string, unknown>> : []
     const artist = artists.map((item) => text(item.name)).filter(Boolean).join("/")
-    return { song, artist, score: matchScore(track, text(song.name), artist) }
+    return { song, artist, score: recordingScore(track, text(song.name), artist, text((song.album as {name?: string})?.name), Number(song.duration)) }
   }).sort((left, right) => right.score - left.score)
   const best = candidates[0]
   if (!best || best.score < 6 || (!Number.isInteger(best.song.id) && typeof best.song.id !== "string")) return null
@@ -198,9 +208,20 @@ async function fromNetease(track: MusicTrack): Promise<CachedLyrics | null> {
   return { provider: "netease", lines, plainText: lines.map((line) => line.text).join("\n"), matchedTitle: text(best.song.name), matchedArtist: best.artist }
 }
 
+// Chromium exports small PNG previews through MPRIS. Read only the IHDR
+// dimensions so large player artwork never triggers a catalog lookup.
+function isSmallPng(url: string): boolean {
+  const prefix = "data:image/png;base64,"
+  if (!url.startsWith(prefix)) return false
+  const header = Buffer.from(url.slice(prefix.length, prefix.length + 32), "base64")
+  return header.length === 24 && header.toString("ascii", 12, 16) === "IHDR"
+    && Math.max(header.readUInt32BE(16), header.readUInt32BE(20)) < 400
+}
+
 /** Song metadata can fill missing artwork/duration, but never playback position. */
 async function neteaseMetadata(track: MusicTrack): Promise<CatalogMetadata | null> {
-  let id = neteaseSongId(track.trackId)
+  const upgrade = track.source !== "netease"
+  let id = upgrade ? null : neteaseSongId(track.trackId)
   if (!id) {
     if (!track.title || !track.artist) return null
     const body = new URLSearchParams({ s: `${track.title} ${track.artist}`, type: "1", limit: "10", offset: "0" })
@@ -210,6 +231,12 @@ async function neteaseMetadata(track: MusicTrack): Promise<CatalogMetadata | nul
       const artist = artists.map(item => text(item.name)).filter(Boolean).join("/")
       const exactTitle = normalized(text(song.name)) === normalized(track.title)
       const exactArtist = normalized(artist) === normalized(track.artist) || artists.some(item => normalized(text(item.name)) === normalized(track.artist))
+      if (upgrade) {
+        // Different releases of the same recording often have different covers.
+        const album = text((song.album as { name?: unknown } | undefined)?.name)
+        if (track.album && normalized(album) !== normalized(track.album)) return { song, score: 0 }
+        if (track.durationMs && typeof song.duration === "number" && Math.abs(track.durationMs - song.duration) > 3000) return { song, score: 0 }
+      }
       return { song, score: exactTitle && exactArtist ? matchScore(track, text(song.name), artist) : 0 }
     }).sort((a, b) => b.score - a.score)
     const best = matches[0]
@@ -228,7 +255,7 @@ async function neteaseMetadata(track: MusicTrack): Promise<CatalogMetadata | nul
     if (url.protocol !== "https:" && url.protocol !== "http:") throw new Error("invalid artwork protocol")
     if (!/(^|\.)music\.126\.net$/i.test(url.hostname)) throw new Error("invalid artwork host")
     url.protocol = "https:"
-    url.searchParams.set("param", "256y256")
+    url.searchParams.set("param", "800y800")
     const controller = new AbortController()
     const timer = setTimeout(() => controller.abort(), 5000)
     try {
@@ -330,11 +357,14 @@ export class MusicManager {
   private readonly catalogRequests = new Map<string, Promise<void>>()
   private readonly catalogRetryAt = new TrackCache<number>(128)
 
-  constructor(private readonly sidecarBinary: string, private readonly time: PlaybackTimeSource = playbackTime) {
+  constructor(private readonly sidecarBinary: string, private readonly time: PlaybackTimeSource = playbackTime, private readonly covers?: MusicCoverCache) {
     this.timeline = new MusicPlaybackTimeline(time)
   }
 
-  startPolling(): void {
+  private publish?: (snapshot: MusicSnapshot) => void
+
+  startPolling(publish?: (snapshot: MusicSnapshot) => void): void {
+    this.publish = publish
     if (this.pollTimer) return
     const update = () => {
       if (this.pollInFlight) return
@@ -424,20 +454,29 @@ export class MusicManager {
     const title = text(value.title)
     if (!title) return null
     const sourceAppId = text(value.sourceAppId)
-    const key = `${sourceName(sourceAppId)}\u0000${normalized(title)}\u0000${normalized(text(value.artist))}`
+    const source = sourceName(sourceAppId)
+    const key = `${source}\u0000${normalized(title)}\u0000${normalized(text(value.artist))}`
     const trackId = text(value.trackId)
-    const artworkKey = artworkCacheKey(trackId, key)
+    const version = text(value.artworkVersion)
+    const catalogKey = artworkCacheKey(trackId, `${key}\u0000${normalized(text(value.album))}`)
+    const artworkKey = version ? `${catalogKey}\u0000${version}` : catalogKey
     const artwork = this.artwork.get(artworkKey)
-    if ((!artwork || (!artwork.url && this.time.monotonicNow() - artwork.checkedAt > 30_000)) && !this.artworkRequests.has(artworkKey)) {
+    // MPRIS can publish the title before the cover. Wait for a nonempty hint
+    // without spawning a second process. Other platforms omit the hint.
+    const canRead = value.artworkVersion !== ""
+    if (canRead && !artwork?.url && (!artwork || this.time.monotonicNow() >= artwork.retryAt) && !this.artworkRequests.has(artworkKey)) {
       const request = Promise.resolve().then(async () => {
         let url = ""
         try {
           const withArtwork = this.sessions(await this.sidecar({ operation: "current_media", include_artwork: true }, 12 * 1024 * 1024))
           const session = withArtwork.find((candidate) => text(candidate.sourceAppId).toLowerCase() === sourceAppId.toLowerCase()
-            && normalized(text(candidate.title)) === normalized(title) && normalized(text(candidate.artist)) === normalized(text(value.artist)))
+            && normalized(text(candidate.title)) === normalized(title) && normalized(text(candidate.artist)) === normalized(text(value.artist))
+            && (!version || text(candidate.artworkVersion) === version))
           url = text(session?.artworkUrl)
         } catch { /* Keep polling playback while artwork is unavailable. */ }
-        this.artwork.set(artworkKey, { url, checkedAt: this.time.monotonicNow() })
+        const failures = url ? 0 : (artwork?.failures ?? 0) + 1
+        const retryDelay = Math.min(30_000, 250 * 2 ** (failures - 1))
+        this.artwork.set(artworkKey, { url, failures, retryAt: this.time.monotonicNow() + retryDelay })
       }).finally(() => { this.artworkRequests.delete(artworkKey) })
       this.artworkRequests.set(artworkKey, request)
     }
@@ -486,16 +525,16 @@ export class MusicManager {
       }
     }
     const positionMs = this.clock.positionMs
-    const metadata = this.catalog.get(artworkKey)
-    const durationMs = rawDuration || metadata?.durationMs || 0
+    const metadata = this.catalog.get(catalogKey)
+    const durationMs = rawDuration || (source === "netease" ? metadata?.durationMs ?? 0 : 0)
     const track: MusicTrack = {
       title,
       artist: text(value.artist),
       album: text(value.album),
       trackId,
-      artworkUrl: artwork?.url || metadata?.artworkUrl || "",
+      artworkUrl: artwork?.url || "",
       sourceAppId,
-      source: sourceName(sourceAppId),
+      source,
       status,
       positionMs: durationMs > 0 ? Math.min(positionMs, durationMs) : positionMs,
       durationMs,
@@ -509,24 +548,59 @@ export class MusicManager {
     }
     this.lastTrack = track
     this.timeline.sample(track)
-    if (track.source === "netease" && (!rawDuration || !artwork?.url)) this.loadCatalog(track, artworkKey)
+    // Give a local cover one short opportunity to arrive with the first
+    // snapshot, rather than waiting for the next 750 ms playback poll.
+    const pending = this.artworkRequests.get(artworkKey)
+    if (version && pending) {
+      let deadline: NodeJS.Timeout | undefined
+      try {
+        await Promise.race([pending, new Promise<void>(resolve => { deadline = setTimeout(resolve, 45) })])
+      } finally { clearTimeout(deadline) }
+      track.artworkUrl = this.artwork.get(artworkKey)?.url || track.artworkUrl
+    }
+    const preview = track.detectedBy === "mpris" && isSmallPng(track.artworkUrl)
+    if (metadata?.artworkUrl && (preview || !track.artworkUrl)) track.artworkUrl = metadata.artworkUrl
+    if ((track.source === "netease" && (!rawDuration || !track.artworkUrl)) ||
+        (preview && track.artist && !metadata?.artworkUrl)) {
+      const lookup = this.loadCatalog(track, catalogKey)
+      if (lookup && this.covers) {
+        // Allow a local hit in this snapshot. Never wait for online matching.
+        let timer: NodeJS.Timeout | undefined
+        try {
+          await Promise.race([lookup, new Promise<void>(resolve => { timer = setTimeout(resolve, 15) })])
+        } finally { clearTimeout(timer) }
+        const hit = this.catalog.get(catalogKey)
+        if (hit?.artworkUrl && (preview || !track.artworkUrl)) track.artworkUrl = hit.artworkUrl
+        if (source === "netease" && !rawDuration && hit?.durationMs) track.durationMs = hit.durationMs
+      }
+    }
     return track
   }
 
-  private loadCatalog(track: MusicTrack, key: string): void {
+  private loadCatalog(track: MusicTrack, key: string): Promise<void> | undefined {
     const cached = this.catalog.get(key)
     if ((cached?.durationMs && cached.artworkUrl) || this.catalogRequests.has(key) || (this.catalogRetryAt.get(key) ?? 0) > this.time.monotonicNow()) return
-    const request = Promise.resolve().then(() => this.fetchCatalog(track)).then(metadata => {
+    // Browser session IDs and temporary artwork paths change on restart.
+    const identity = JSON.stringify([track.source, normalized(track.title), normalized(track.artist),
+      normalized(track.album), neteaseSongId(track.trackId) ?? Math.round(track.durationMs / 1000)])
+    const request = Promise.resolve().then(async () => {
+      const saved = await this.covers?.read(identity)
+      if (saved) return saved
+      const fresh = await this.fetchCatalog(track)
+      if (fresh?.artworkUrl) await this.covers?.write(identity, fresh)
+      return fresh
+    }).then(metadata => {
       if (metadata) this.catalog.set(key, { durationMs: metadata.durationMs || cached?.durationMs || 0, artworkUrl: metadata.artworkUrl || cached?.artworkUrl || "" })
-      this.catalogRetryAt.set(key, this.time.monotonicNow() + 30_000)
+      this.catalogRetryAt.set(key, this.time.monotonicNow() + (track.source === "netease" ? 30_000 : 300_000))
     }).catch(() => { this.catalogRetryAt.set(key, this.time.monotonicNow() + 30_000) }).finally(() => { this.catalogRequests.delete(key) })
     this.catalogRequests.set(key, request)
+    return request
   }
 
   private fetchCatalog(track: MusicTrack): Promise<CatalogMetadata | null> { return neteaseMetadata(track) }
 
   private async findLyrics(track: MusicTrack): Promise<CachedLyrics | null> {
-    const key = `${track.trackId || "unknown"}\u0000${normalized(track.title)}\u0000${normalized(track.artist)}`
+    const key = this.lyricKey(track)
     if (this.cache.has(key)) return this.cache.get(key) ?? null
     const providers = { netease: fromNetease, qqmusic: fromQqMusic, lrclib: fromLrclib }
     let plainFallback: CachedLyrics | null = null
@@ -656,16 +730,22 @@ export class MusicManager {
           snapshot = { available: true, track, ...lyrics, message: `已从${providerLabel}获取歌词`, syncReady }
         }
       }
-    } catch (error) {
-      snapshot = { available: false, track: null, provider: null, lines: [], plainText: "", message: error instanceof Error ? error.message : "媒体检测失败", syncReady: false }
+    } catch {
+      snapshot = { available: false, track: null, provider: null, lines: [], plainText: "", message: "暂时无法读取播放器", syncReady: false }
     }
     this.latestSnapshot = snapshot
     if (snapshot.track) this.loadLyrics(snapshot.track)
+    const result = this.projectSnapshot(snapshot)
+    this.publish?.(result)
+    return result
+  }
+
+  private projectSnapshot(snapshot: MusicSnapshot) {
     return snapshot.track ? { ...snapshot, track: { ...snapshot.track, positionMs: this.timeline.position(snapshot.track), sampledAt: this.time.wallNow() } } : snapshot
   }
 
   private lyricKey(track: MusicTrack): string {
-    return `${track.trackId || "unknown"}\u0000${normalized(track.title)}\u0000${normalized(track.artist)}`
+    return JSON.stringify([track.source, track.trackId, normalized(track.title), normalized(track.artist), normalized(track.album)])
   }
 
   private loadLyrics(track: MusicTrack): void {
@@ -679,6 +759,7 @@ export class MusicManager {
       if (!current || this.lyricKey(current) !== key) return
       const provider = lyrics.provider === "netease" ? "网易云音乐" : lyrics.provider === "qqmusic" ? "QQ 音乐" : "LRCLIB"
       this.latestSnapshot = { ...this.latestSnapshot, ...lyrics, syncReady: ["system", "accessibility", "manual"].includes(current.positionSource), message: `已从${provider}获取歌词` }
+      this.publish?.(this.projectSnapshot(this.latestSnapshot))
     }).catch(() => { this.lyricRetryAt.set(key, this.time.monotonicNow() + 30_000) })
       .finally(() => { this.lyricRequests.delete(key) })
     this.lyricRequests.set(key, request)

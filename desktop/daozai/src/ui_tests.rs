@@ -77,6 +77,7 @@ struct H {
     bt: Vec<crate::bt::Device>,
     media: crate::smtc::NowPlaying,
     power: (Option<u8>, bool),
+    audio: Option<(u32, bool)>,
     network: Option<bool>,
     display: Option<crate::app::DisplayStatus>,
     system_idle: Option<f64>,
@@ -92,7 +93,7 @@ impl H {
         std::env::set_var("DAOZAI_DATA_DIR", &dir);
         let ctx = egui::Context::default();
         let app = App::new(&ctx, Options { fetch_lyrics: false, pet_idle: 1e9 });
-        Self { ctx, app, t: 0.0, cursor: None,cmds:vec![],region:Rect::NOTHING,hit:Rect::NOTHING,animating:false,shapes:Vec::new(), bt:Vec::new(),media:Default::default(),power:(None,false),network:None,display:None,system_idle:None,browser_at_top:None,file_drop_zone:None,hovered_files:vec![],dropped_files:vec![] }
+        Self { ctx, app, t: 0.0, cursor: None,cmds:vec![],region:Rect::NOTHING,hit:Rect::NOTHING,animating:false,shapes:Vec::new(), bt:Vec::new(),media:Default::default(),power:(None,false),audio:None,network:None,display:None,system_idle:None,browser_at_top:None,file_drop_zone:None,hovered_files:vec![],dropped_files:vec![] }
     }
     fn frame(&mut self, events: Vec<egui::Event>) {
         self.t += 1.0 / 60.0;
@@ -114,6 +115,7 @@ impl H {
             bt: self.bt.clone(),
             bt_ready: true,
             media:self.media.clone(),
+            volume:self.audio,
             battery:self.power.0,
             charging:self.power.1,
             network:self.network,
@@ -205,7 +207,7 @@ impl H {
 fn yangci_display_sliders_send_selected_values_and_disable_when_offline() {
     let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
     let mut h=H::new();
-    h.display=Some(crate::app::DisplayStatus {name:"测试显示器".into(),brightness:20,volume:30,available:true,api_balance:String::new()});
+    h.display=Some(crate::app::DisplayStatus {name:"测试显示器".into(),brightness:20,brightness_pending:false,volume:30,available:true,api_balance:String::new()});
     h.app.show_page(0);
     h.hover(H::local(200.0,40.0),1.0);
     h.click(H::local(358.0,18.0));
@@ -2943,4 +2945,319 @@ fn calendar_sync_result_does_not_enqueue_another_sync() {
     h.app.calendar.view.loading=false;
     h.app.calendar_event(crate::calendar::Event::Synced{config,events:vec![],at:"12:00".into()});
     assert!(!h.app.pending.iter().any(|cmd|matches!(cmd,crate::app::Cmd::CalendarMonth(_))),"同步结果不能触发下一轮同步，否则后台会持续请求");
+}
+
+#[test]
+fn gnome_clock_hover_is_delayed_and_the_closed_island_is_click_through() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut h = H::new();
+    h.app.set_clock_height(Some(32.0));
+    let center = WIN_W / 2.0;
+    h.hover(Pos2::new(center, 12.0), 0.7);
+    assert!(!h.app.open && !h.hit.is_positive());
+    h.hover(Pos2::new(center + 100.0, -12.0), 0.7);
+    assert!(!h.app.open && !h.hit.is_positive());
+    h.hover(Pos2::new(center, -16.0), 0.25);
+    assert!(!h.app.open && !h.hit.is_positive());
+    h.hover(Pos2::new(center, -16.0), 0.35);
+    assert!(h.app.open && h.hit.is_positive());
+    h.hover(Pos2::new(center, 80.0), 0.6);
+    assert!(h.app.open);
+    h.hover(Pos2::new(8.0, 80.0), 0.15);
+    assert!(h.app.open);
+    h.hover(Pos2::new(8.0, 80.0), 0.9);
+    assert!(!h.app.open && !h.hit.is_positive());
+}
+
+#[test]
+fn gnome_clock_closes_to_zero_without_a_resident_pill_or_stray_lyrics() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut h = H::new();
+    h.app.set_clock_height(Some(32.0));
+    h.app.settings.island_lyrics = true;
+    h.media = crate::smtc::NowPlaying { title: "Track".into(), artist: "Artist".into(),
+        position: 9.4, duration: 120.0, playing: true, ..Default::default() };
+    h.app.set_lyrics("Track", "Artist", 120.0, crate::lyrics::parse_lrc("[00:05]常驻歌词"));
+    h.hover(Pos2::new(WIN_W / 2.0, -16.0), 1.4);
+    assert!(h.app.open);
+    h.cursor = None;
+    let mut previous = (PW + 1.0, PH + 1.0, u8::MAX);
+    let mut tail = Vec::new();
+    for _ in 0..60 {
+        h.frame(vec![]);
+        if h.app.open { continue; }
+        assert!(!h.hit.is_positive());
+        let height = h.app.progress() * PH;
+        let width = h.app.current_width();
+        if height < 30.0 {
+            assert!(!h.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(_))));
+        }
+        let alpha = h.shapes.iter().filter_map(|s| match &s.shape {
+            egui::Shape::Mesh(mesh) => mesh.vertices.iter().map(|v| v.color.a()).max(),
+            _ => None,
+        }).max().unwrap_or(0);
+        if height < 25.0 && height > 0.0 { tail.push((height.round() as u32, alpha)); }
+        assert!(width <= previous.0 + 0.01 && height <= previous.1 + 0.01 && alpha <= previous.2);
+        previous = (width, height, alpha);
+    }
+    assert!(tail.len() >= 5 && tail.last().unwrap().1 < 5, "{tail:?}");
+    assert_eq!(previous, (144.0, 0.0, 0));
+}
+
+#[test]
+fn gnome_clock_can_reopen_during_retraction_without_waiting_for_another_hover() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut h = H::new();
+    let clock = Pos2::new(WIN_W / 2.0, -16.0);
+    h.app.set_clock_height(Some(32.0));
+    h.hover(clock, 1.4);
+    h.hover(Pos2::new(0.0, 160.0), 0.40);
+    let progress = h.app.progress();
+    assert!(!h.app.open && progress > 0.05 && progress < 0.9);
+    h.hover(clock, 0.02);
+    assert!(h.app.open && (h.app.progress() - progress).abs() < 0.12);
+    h.hover(clock, 0.7);
+    assert!((h.app.progress() - 1.0).abs() < 0.01);
+}
+
+fn clock_feedback_fixture() -> H {
+    let mut h = H::new();
+    h.app.set_clock_height(Some(32.));
+    h.app.settings.system_hud = true;
+    h.app.settings.island_lyrics = true;
+    h.audio = Some((33, false));
+    h.display = Some(crate::app::DisplayStatus {
+        name:"屏幕".into(), brightness:45, volume:15, available:true, ..Default::default()
+    });
+    h.media = crate::smtc::NowPlaying { title:"First".into(), artist:"Artist".into(),
+        duration:180., playing:true, ..Default::default() };
+    h.frame(vec![]);
+    assert!(!h.region.is_positive());
+    h
+}
+
+fn clock_label(h:&H, label:&str) -> bool {
+    h.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text()==label && t.opacity_factor>0.8))
+}
+
+#[test]
+fn gnome_clock_song_expires_even_after_pause_resume_and_late_art() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut h = clock_feedback_fixture();
+    h.media.title = "Second".into();
+    let away = Pos2::new(0.,90.);
+    h.hover(away,0.6);
+    assert!(clock_label(&h,"Second") && clock_label(&h,"Artist"));
+    assert!(!h.hit.is_positive());
+    h.media.playing = false;
+    h.hover(away,0.2);
+    h.media.playing = true;
+    h.media.artwork = Some(std::sync::Arc::new(egui::ColorImage::new([64,96],egui::Color32::WHITE)));
+    h.hover(away,2.1);
+    assert!(clock_label(&h,"Second"));
+    h.hover(away,0.65);
+    assert!(!h.region.is_positive() && !h.hit.is_positive());
+}
+
+#[test]
+fn gnome_clock_morphs_directly_between_song_volume_and_brightness() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut h = clock_feedback_fixture();
+    let away = Pos2::new(0.,90.);
+    h.media.title = "Second".into();
+    h.hover(away,0.65);
+    let width = h.app.current_width();
+    h.audio = Some((48,false));
+    h.frame(vec![]);
+    assert!((h.app.current_width()-width).abs()<8.);
+    for v in 49..70 {
+        h.audio = Some((v,false));
+        h.frame(vec![]);
+        assert!(h.app.current_width()>225. && !h.hit.is_positive());
+    }
+    assert!(clock_label(&h,"69%") && !clock_label(&h,"Second"));
+    h.audio = Some((69,true));
+    h.hover(away,0.3);
+    assert!(clock_label(&h,"静音"));
+    h.display.as_mut().unwrap().brightness = 84;
+    h.hover(away,0.4);
+    assert!(clock_label(&h,"亮度") && clock_label(&h,"84%"));
+    h.display.as_mut().unwrap().volume = 19;
+    h.hover(away,0.4);
+    assert!(clock_label(&h,"19%"));
+    h.hover(away,1.8);
+    assert!(!h.region.is_positive());
+}
+
+#[test]
+fn gnome_clock_suppresses_fullscreen_events_and_respects_hover_delay_during_feedback() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut h = clock_feedback_fixture();
+    let away = Pos2::new(0.,90.);
+    h.app.fullscreen_hidden = true;
+    h.audio = Some((88,false));
+    h.media.title = "Hidden".into();
+    h.hover(away,0.2);
+    h.app.fullscreen_hidden = false;
+    h.hover(away,0.2);
+    assert!(!h.region.is_positive());
+    h.app.settings.system_hud = false;
+    h.audio = Some((80,false));
+    h.hover(away,0.2);
+    assert!(!h.region.is_positive());
+    h.app.settings.system_hud = true;
+    h.audio = Some((50,false));
+    h.hover(away,0.5);
+    assert!(clock_label(&h,"50%"));
+    let clock = Pos2::new(WIN_W / 2., -16.);
+    h.hover(clock,0.2);
+    assert!(!h.app.open);
+    h.hover(clock,0.9);
+    assert!(h.app.open && h.hit.is_positive());
+    h.hover(away,1.);
+    assert!(!h.region.is_positive());
+}
+
+#[test]
+fn gnome_clock_bridges_volume_to_slow_brightness_without_collapsing() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut h = clock_feedback_fixture();
+    let away = Pos2::new(0.,90.);
+    h.audio = Some((48,false));
+    h.hover(away,0.60);
+    assert!(clock_label(&h,"48%"));
+    h.display.as_mut().unwrap().brightness_pending = true;
+    // Replay the delay between the tray click and DDC confirmation on HDMI-1.
+    for i in 0..90 {
+        h.frame(vec![]);
+        assert!(h.app.current_width() >= 229. && h.region.is_positive() && !h.hit.is_positive());
+        let tracks = h.shapes.iter().filter(|shape| matches!(&shape.shape,
+            egui::Shape::Rect(r) if r.rect.width() > 105. && (r.rect.height()-5.).abs() < 0.1
+        )).count();
+        assert_eq!(tracks, 1, "frame {i} should have a single continuous track");
+        if i > 16 {
+            assert!(clock_label(&h,"亮度") && clock_label(&h,"···"));
+            assert!(!clock_label(&h,"45%") && !clock_label(&h,"48%"));
+        }
+    }
+    let d = h.display.as_mut().unwrap();
+    d.brightness = 40;
+    d.brightness_pending = false;
+    h.frame(vec![]);
+    assert!(clock_label(&h,"40%") && !clock_label(&h,"···"));
+    h.hover(away,1.3);
+    assert!(clock_label(&h,"40%"));
+    h.hover(away,0.8);
+    assert!(!h.region.is_positive());
+}
+
+#[test]
+fn gnome_clock_does_not_hold_an_unconfirmed_brightness_forever() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut h = clock_feedback_fixture();
+    let away = Pos2::new(0.,90.);
+    h.display.as_mut().unwrap().brightness_pending = true;
+    h.hover(away,0.5);
+    assert!(clock_label(&h,"···"));
+    h.hover(away,3.2);
+    assert!(!h.region.is_positive());
+    h.display.as_mut().unwrap().brightness_pending = false;
+    h.hover(away,0.4);
+    assert!(!h.region.is_positive());
+    h.audio = Some((32,false));
+    h.hover(away,2.1);
+    assert!(!h.region.is_positive());
+}
+
+#[test]
+fn gnome_clock_previews_then_opens_and_keeps_controls_until_leave() {
+    let _guard=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
+    let mut h=clock_feedback_fixture();
+    let clock=Pos2::new(WIN_W/2.,-16.);
+    let away=Pos2::new(8.,100.);
+    h.hover(clock,0.15);
+    assert!(!h.region.is_positive());
+    h.hover(clock,0.45);
+    assert!(clock_label(&h,"First") && !h.app.open && !h.hit.is_positive());
+    h.hover(clock,0.55);
+    assert!(h.app.open && h.hit.is_positive());
+    h.hover(away,1.1);
+    assert!(!h.hit.is_positive());
+    h.media.playing=false;
+    h.hover(clock,0.6);
+    h.hover(Pos2::new(WIN_W/2.,29.),1.4);
+    assert!(!h.app.open && h.hit.is_positive() && clock_label(&h,"First"));
+    h.hover(away,0.95);
+    assert!(!h.region.is_positive() && !h.hit.is_positive());
+}
+
+#[test]
+fn gnome_clock_hovered_track_has_three_working_transport_buttons() {
+    use crate::{app::Cmd, smtc::Transport};
+    let _guard=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
+    let mut h=clock_feedback_fixture();
+    h.media.title="Another Song".into();
+    h.hover(Pos2::new(8.,100.),0.5);
+    assert!(!h.hit.is_positive());
+    h.hover(Pos2::new(WIN_W/2.,29.),3.5);
+    assert!(h.hit.width()>375. && !h.app.open);
+    for (i,offset) in [96.,132.,168.].iter().enumerate() {
+        h.cmds.clear();
+        h.click(Pos2::new(WIN_W/2.+offset,29.));
+        assert!(matches!((i,h.cmds.as_slice()),
+            (0,[Cmd::Media(Transport::Prev)]) | (1,[Cmd::Media(Transport::Toggle)]) | (2,[Cmd::Media(Transport::Next)])));
+    }
+    h.hover(Pos2::new(8.,100.),1.);
+    assert!(!h.region.is_positive() && !h.hit.is_positive());
+}
+
+#[test]
+fn gnome_clock_headset_handles_late_battery_and_power_when_resident_icon_is_off() {
+    let _guard=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
+    let mut h=clock_feedback_fixture();
+    let away=Pos2::new(8.,100.);
+    h.app.settings.show_battery=false;
+    h.power=(Some(83),false);
+    h.frame(vec![]);
+    assert!(!h.region.is_positive());
+    h.bt.push(crate::bt::Device {id:"a".into(),name:"Studio".into(),kind:crate::bt::DeviceKind::Headphones,battery:None});
+    h.audio=Some((25,false));
+    h.hover(away,0.5);
+    assert!(clock_label(&h,"Studio") && clock_label(&h,"蓝牙已连接") && !clock_label(&h,"25%"));
+    h.bt[0].battery=Some(80);
+    h.hover(away,0.25);
+    assert!(clock_label(&h,"80%") && !h.hit.is_positive());
+    h.power=(Some(83),true);
+    h.hover(away,0.5);
+    assert!(clock_label(&h,"已接入电源") && clock_label(&h,"83%"));
+    h.power=(Some(83),false);
+    h.hover(away,0.5);
+    assert!(clock_label(&h,"使用电池供电"));
+    h.hover(away,3.);
+    assert!(!h.region.is_positive());
+}
+
+#[test]
+fn gnome_clock_quiet_mode_discards_transient_activity_but_keeps_low_battery() {
+    let _guard=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
+    let mut h=clock_feedback_fixture();
+    let away=Pos2::new(8.,100.);
+    h.power=(Some(45),false);
+    h.audio=Some((70,false));
+    h.hover(away,0.5);
+    assert!(clock_label(&h,"70%"));
+    h.app.smart_quiet=true;
+    h.app.alert("喝水提醒","喝水",2,true);
+    h.power=(Some(46),true);
+    h.media.title="Quiet track".into();
+    h.audio=Some((30,false));
+    h.hover(away,0.2);
+    assert!(!h.region.is_positive() && h.app.notice.is_none());
+    h.app.smart_quiet=false;
+    h.hover(away,0.6);
+    assert!(!h.region.is_positive());
+    h.app.smart_quiet=true;
+    h.app.alert("电量偏低","电量 10%",5,true);
+    h.frame(vec![]);
+    assert_eq!(h.app.notice.as_ref().map(|a|a.title.as_str()),Some("电量偏低"));
 }

@@ -44,6 +44,8 @@ pub(crate) const PAGE_NAMES: [&str; 8] = ["音乐", "专注", "饮水", "置物�
 /// 悬停意图缓冲：光标停留这么久才真正展开（期间药丸轻微胀大作为反馈），防误触。
 const HOVER_INTENT: f64 = 0.20;
 const MINIMAL_HOVER_INTENT: f64 = 0.40;
+const CLOCK_PREVIEW: f64 = 0.20;
+const CLOCK_EXPAND: f64 = 0.82;
 /// 移开后等待多久开始收起；这段时间内回来不会收。
 const LEAVE_DELAY: f64 = 0.12;
 const SWELL: (f32, f32) = (1.075, 1.13);
@@ -52,6 +54,8 @@ const OPEN_W: (f32, f32) = (330.0, 0.70);
 const OPEN_H: (f32, f32) = (290.0, 0.74);
 // 收起：临界阻尼，约 0.18 s 干净收回，无回弹。
 const CLOSE: (f32, f32) = (620.0, 1.0);
+const CLOCK_CLOSE: (f32, f32) = (375.0, 1.0);
+const CLOCK_WIDTH: f32 = 144.0;
 const SWELL_K: (f32, f32) = (420.0, 0.8);
 const PAGE_SLIDE: f32 = 46.0;
 
@@ -99,7 +103,7 @@ pub struct Env {
 }
 
 #[derive(Clone, Default)]
-pub struct DisplayStatus { pub name: String, pub brightness: u32, pub volume: u32, pub available: bool, pub api_balance: String }
+pub struct DisplayStatus { pub name: String, pub brightness: u32, pub brightness_pending: bool, pub volume: u32, pub available: bool, pub api_balance: String }
 
 impl Env {
     pub fn hour(&self) -> usize {
@@ -275,6 +279,11 @@ impl CalendarState {
 
 pub struct App {
     pub opts: Options,
+    /// When docked under the GNOME clock, only the panel above us triggers hover.
+    clock_height: Option<f32>,
+    feedback: crate::feedback::Feedback,
+    pub fullscreen_hidden: bool,
+    pub smart_quiet: bool,
     pub settings: model::Settings,
     pub(crate) todos: model::TodoList,
     pub(crate) water: model::Water,
@@ -417,6 +426,10 @@ impl App {
         let initial_page=settings.visible_pages.iter().position(|enabled|*enabled).unwrap_or(0);
         Self {
             opts,
+            clock_height: None,
+            feedback: Default::default(),
+            fullscreen_hidden: false,
+            smart_quiet: false,
             settings,
             todos: model::TodoList::load(),
             water: model::Water::default(),
@@ -815,6 +828,15 @@ impl App {
         }
         let connected: Vec<_> = env.bt.iter().filter(|d| !self.bt_shown.iter().any(|old| old.id == d.id)).cloned().collect();
         let disconnected: Vec<_> = self.bt_shown.iter().filter(|d| !env.bt.iter().any(|new| new.id == d.id)).cloned().collect();
+        if self.clock_docked() {
+            if self.clock_feedback_enabled() {
+                if let Some(device) = connected.iter().find(|device|device.is_audio()) {
+                    self.feedback.headset(device, env.t);
+                }
+            }
+            self.bt_shown.clone_from(&env.bt);
+            return;
+        }
         for device in &connected { self.bluetooth_alert(device, true); }
         for device in &disconnected { self.bluetooth_alert(device, false); }
         self.bt_shown = env.bt.clone();
@@ -982,7 +1004,32 @@ impl App {
     pub fn set_minimal(&mut self,enabled:bool) {
         self.settings.minimal=enabled;if enabled {self.settings.pet=false;}self.settings.save();
     }
+    pub fn set_clock_height(&mut self, height: Option<f32>) {
+        let entering = height.is_some() && self.clock_height.is_none();
+        self.clock_height = height;
+        if entering && !self.open && self.docks_into_clock() {
+            // The window manager may position us after the first frame.
+            self.w.snap(CLOCK_WIDTH);
+            self.h.snap(0.0);
+        }
+    }
+
+    pub fn clock_docked(&self) -> bool { self.clock_height.is_some() }
+
+    fn clock_feedback_enabled(&self) -> bool {
+        self.settings.system_hud && !self.fullscreen_hidden && !self.smart_quiet && !self.open
+            && self.docks_into_clock() && (self.feedback.visible() || self.h.pos < 1.0)
+    }
+
+    fn docks_into_clock(&self) -> bool {
+        self.clock_height.is_some() && self.notice.is_none() && self.hud_alpha < 0.003
+            && self.t >= self.notification_bell_until && !(self.toast_below && self.toast.is_some())
+    }
+
     fn base_size(&self) -> (f32, f32) {
+        // The system clock is the collapsed state. Never stop at the music pill
+        // or let its changing width affect a partially retracted panel.
+        if self.docks_into_clock() { return (CLOCK_WIDTH, 0.0); }
         if !self.compact_notices()&&!self.open {
             if let Some(a)=&self.notice {let (width,height)=self.notice_size(a);return (width+self.pet_space(),height);}
         }
@@ -1055,6 +1102,16 @@ impl App {
         self.notice_width.target=notice_target;
         if self.compact_notices(){self.notice_width.step(dt);}else{self.notice_width.snap(0.0);self.notice_details=false;}
         self.update_media(env,&ctx);
+        if self.clock_height.is_some() || self.fullscreen_hidden {
+            let enabled = self.clock_feedback_enabled();
+            if !enabled && self.feedback.visible() && !self.open && self.docks_into_clock() {
+                self.w.snap(CLOCK_WIDTH);
+                self.h.snap(0.);
+            }
+            self.feedback.observe(env, self.music_artwork.as_ref().map(|(_,tex)|tex), enabled, dt);
+        } else if self.feedback.visible() {
+            self.feedback.clear();
+        }
         let bell=self.t<self.notification_bell_until&&!self.compact_notices();
         self.resident_power=(env.battery,env.charging);
         let mut layout=Layout::new(self.settings.show_battery&&env.battery.is_some(),self.quota_bar_indices().len(),self.media.is_music()&&!bell,self.pomo.running,bell,self.pet_enabled());
@@ -1100,7 +1157,11 @@ impl App {
         // ---------- 输入：悬停 ----------
         let p_prev = self.progress();
         let hit = self.hit_rect(cx, top, p_prev);
-        let inside = env.cursor.is_some_and(|c| hit.contains(c));
+        let over_clock = self.clock_height.is_some_and(|height| env.cursor.is_some_and(|c| {
+            (c.x - cx).abs() <= 82.0 && (top - height..top).contains(&c.y)
+        }));
+        let inside = over_clock || (self.clock_height.is_none() || self.open || self.notice.is_some())
+            && env.cursor.is_some_and(|c| hit.contains(c));
         let on_notice=env.cursor.is_some_and(|c|self.notice_rect(cx,top).is_some_and(|r|r.contains(c))||self.notice_details_rect(cx,top).is_some_and(|r|r.contains(c)));
         if !inside {
             self.hover_lock = false;
@@ -1158,18 +1219,45 @@ impl App {
                 }
             }
         } else {self.wheel_delta=0.0;}
-        let want = (inside && !self.hover_lock && (self.compact_notices()||self.notice.is_none()||self.open)) || self.open && on_notice || (self.open && self.t<self.forced_open_until) || self.drag_hot || (self.is_editing() && self.open);
-        self.morph(want, inside, env.t, dt);
+        let want = (inside && !self.hover_lock && (over_clock || self.compact_notices()||self.notice.is_none()||self.open)) || self.open && on_notice || (self.open && self.t<self.forced_open_until) || self.drag_hot || (self.is_editing() && self.open);
+        let music_hover = self.clock_feedback_enabled() && self.settings.visible_pages[0]
+            && self.media.is_music() && (!self.feedback.visible() || self.feedback.song_card(env.t));
+        if self.clock_docked() && !self.open {
+            let preview = music_hover && over_clock && want &&
+                self.hover_since.is_some_and(|at| env.t-at >= CLOCK_PREVIEW);
+            // Query the pointer independently of XShape so a passive song
+            // notification remains click-through until actually hovered.
+            let over_song = self.feedback.song_card(env.t) && self.h.pos > 24. && env.cursor.is_some_and(|p|
+                (p.x-cx).abs() < self.w.pos/2. && (top..top+self.h.pos).contains(&p.y));
+            self.feedback.hover_song(env, self.music_artwork.as_ref().map(|(_,tex)|tex), preview, over_song);
+        }
+        self.morph(want, music_hover, env.t, dt);
         self.update_pet(env, cx);
 
         // ---------- 绘制 ----------
         let p = self.progress();
+        // Leave no visual or pointer target over the underlying app while idle.
+        // Still tick timers, handle notifications and allow settings to open.
+        let docking = self.docks_into_clock();
+        if docking && !self.open && self.h.pos < 0.75 && self.feedback.target(self.t).is_none() {
+            self.feedback.clear();
+            self.w.snap(CLOCK_WIDTH);
+            self.h.snap(0.0);
+            self.reveal = 0.0;
+            cmds.append(&mut self.pending);
+            return FrameOut {
+                region: Rect::NOTHING, hit: Rect::NOTHING, notice_hit: None, file_drop_zone: None,
+                expanded: false, editing: false, animating: false,
+                repaint_after: std::time::Duration::from_millis(if over_clock { 25 } else { 75 }),
+                cmds,
+            };
+        }
         let (w, h) = (self.w.pos, self.h.pos);
         let panel = Rect::from_min_size(Pos2::new(cx - w / 2.0, top), Vec2::new(w, h));
         let pc = anim::clamp01(p);
         let painter = ui.painter_at(ui.max_rect().expand(40.0));
         let feather = 1.0 / ctx.pixels_per_point();
-        let minimal_pill = self.effective_minimal() && !self.island_lyrics_active() && self.notice.is_none() && self.t>=self.notification_bell_until && pc < 0.02;
+        let minimal_pill = !docking && self.effective_minimal() && !self.island_lyrics_active() && self.notice.is_none() && self.t>=self.notification_bell_until && pc < 0.02;
         let flare = if minimal_pill { 0.0 } else { lerp(5.0, FLARE, pc) };
         let k = (w / PW).clamp(0.3, 1.1);
         let radius = if minimal_pill { BAR_H_MIN / 2.0 } else { lerp(12.5, RAD * k.min(1.0), pc) };
@@ -1180,13 +1268,17 @@ impl App {
         let notice_rect=self.notice_rect(cx,top);
         let notice_shape=notice_rect.map(|r|Rect::from_min_max(Pos2::new(r.left()-36.0,r.top()),r.max));
         if let Some(r)=notice_shape {shape::shadow(&painter,r,5.0,8.0,12.5,0.5*shadow_k);}
-        shape::fill(&painter, panel, flare, flare_h, radius, Color32::BLACK, feather);
+        let opacity = if self.feedback.visible() { smoothstep(0.0, 30.0, h) }
+            else if docking { smoothstep(0.0, 0.20, pc) } else { 1.0 };
+        shape::fill(&painter, panel, flare, flare_h, radius, Color32::from_black_alpha((255.0 * opacity).round() as u8), feather);
         if let Some(r)=notice_shape {shape::fill(&painter,r,5.0,8.0,12.5,Color32::BLACK,feather);}
 
         // 内容只随形体「揭开」：不缩放，按面板裁剪，到 55% 才开始淡入
-        let reveal = if self.open { smoothstep(0.50, 0.97, p) } else { smoothstep(0.55, 0.92, p) };
+        let reveal = if self.feedback.visible() { 0.0 } else if docking { smoothstep(0.40, 0.96, p) }
+            else if self.open { smoothstep(0.50, 0.97, p) } else { smoothstep(0.55, 0.92, p) };
         self.reveal = reveal;
-        let origin = Pos2::new(cx - PW / 2.0, top);
+        let lift = if docking { 18.0 * (1.0 - smoothstep(0.12, 0.96, pc)) } else { 0.0 };
+        let origin = Pos2::new(cx - PW / 2.0, top - lift);
         let clip = panel.intersect(win);
         let base = Card::new(ui, origin, clip);
         self.cursor_local = env.cursor.map(|p| base.to_local(p));
@@ -1194,7 +1286,11 @@ impl App {
         let banner=!self.compact_notices()&&self.notice.is_some()&&!self.open;
         let restoring_lyrics=!self.open&&self.notice.is_none()&&self.island_lyrics_active()&&self.hud_notice.as_ref().is_some_and(|a|a.meeting.is_some());
         let fading_hud=!self.compact_notices()&&!self.open&&self.hud_notice.as_ref().is_some_and(|a|a.is_hud())&&(banner||self.hud_alpha>0.003);
-        if fading_hud {
+        if self.feedback.visible() {
+            let card = Card::new(ui,panel.min,clip);
+            self.feedback.draw(&card, panel,self.t);
+            self.feedback.draw_controls(&card, panel, env, &mut cmds);
+        } else if fading_hud {
             let from=self.resident.target.width;let to=HUD_W+self.pet_space();
             let width_progress=if (to-from).abs()<1.0 {if banner{1.0}else{0.0}}else{((self.w.pos-from)/(to-from)).clamp(0.0,1.0)};
             let (opacity,header_opacity)=if banner {(self.hud_alpha*smoothstep(0.45,0.85,width_progress),1.0-smoothstep(0.05,0.40,width_progress))}
@@ -1207,6 +1303,16 @@ impl App {
             }
         }else if banner {
             if let Some(a)=self.notice.clone(){self.draw_notice(&Card::new(ui,panel.min+Vec2::new(self.pet_space(),0.0),panel.intersect(ui.max_rect())),panel,&a,&mut cmds);}
+        } else if docking {
+            // Fade the expanded header upward without bringing back resident
+            // controls, lyrics or the miniature cover on the last few frames.
+            let preview_fade = if self.open {
+                self.feedback.draw_opening(&Card::new(ui,panel.min,clip),panel,self.t)
+            } else {1.0};
+            let alpha = smoothstep(0.28, 0.80, pc) * preview_fade;
+            if alpha > 0.0 {
+                self.shared_header(&base.faded(alpha), cx, 1.0, reveal, env);
+            }
         }else if !minimal_pill || pc > 0.0 {
             self.shared_header(&base, cx, if restoring_lyrics{0.0}else{pc}, reveal, env);
         }
@@ -1233,7 +1339,7 @@ impl App {
             if ctx.input(|i|i.pointer.any_pressed()&&i.pointer.interact_pos().is_some_and(|p|!rect.contains(p)&&!notice_rect.is_some_and(|r|r.contains(p)))){self.notice_details=false;}
         }
         let pet_alpha=self.pet_a*(1.0-smoothstep(0.0,0.3,pc));
-        if pet_alpha>0.004 && !minimal_pill {
+        if pet_alpha>0.004 && !minimal_pill && !docking {
             let y=(h.min(self.base_size().1)-BAR_H).max(0.0)/2.0;
             self.pet.draw(&base.shifted(0.0,y).faded(pet_alpha),cx-origin.x+self.resident.position(bar::PET),self.t);
         }
@@ -1264,7 +1370,8 @@ impl App {
         };
         if let Some(rect)=notice_shape {region=region.union(rect.expand2(Vec2::new(12.0,8.0)));}
         if let Some(rect)=notice_details {region=region.union(rect.expand(12.0));}
-        let transitioning = !self.w.settled(PW)
+        let transitioning = self.feedback.animating(self.t)
+            || !self.w.settled(PW)
             || !self.h.settled(self.expanded_height())
             || self.page_e() < 0.7
             || self.dots.iter().any(|d| !d.settled(16.0))
@@ -1302,6 +1409,12 @@ impl App {
     }
 
     fn hit_rect(&self, cx: f32, top: f32, p: f32) -> Rect {
+        if self.docks_into_clock() && !self.open {
+            if self.feedback.interactive(self.t) {
+                return Rect::from_min_size(Pos2::new(cx-self.w.pos/2.,top),Vec2::new(self.w.pos,self.h.pos));
+            }
+            return Rect::NOTHING;
+        }
         if self.effective_minimal() && !self.open {
             let (width,height)=self.base_size();
             let width=self.w.pos.min(width);
@@ -1330,13 +1443,16 @@ impl App {
     }
 
     /// 悬停状态机：意图缓冲 → 弹簧展开 → 离开延迟 → 临界阻尼收起；全程可打断。
-    fn morph(&mut self, want: bool, inside: bool, t: f64, dt: f32) {
+    fn morph(&mut self, want: bool, music_hover: bool, t: f64, dt: f32) {
         let (bw, bh) = self.base_size();
+        let docking = self.docks_into_clock();
+        let close = if docking { CLOCK_CLOSE } else { CLOSE };
         if want {
             self.leave_since = None;
             let since = *self.hover_since.get_or_insert(t);
-            let intent=if self.effective_minimal() {MINIMAL_HOVER_INTENT}else{HOVER_INTENT};
-            if !self.open && (self.drag_hot || t - since >= intent) {
+            let intent=if music_hover { CLOCK_EXPAND } else if self.clock_height.is_some() || self.effective_minimal() {MINIMAL_HOVER_INTENT}else{HOVER_INTENT};
+            let reversing = docking && !self.feedback.visible() && self.progress() > 0.05;
+            if !self.open && (reversing || self.drag_hot || t - since >= intent) {
                 self.open = true;
                 self.w.tune(OPEN_W.0, OPEN_W.1);
                 self.h.tune(OPEN_H.0, OPEN_H.1);
@@ -1347,7 +1463,7 @@ impl App {
                     self.w.vel = self.w.vel.max(600.0);
                     self.h.vel = self.h.vel.max(260.0);
                 }
-            } else if !self.open {
+            } else if !self.open && self.clock_height.is_none() {
                 self.w.tune(SWELL_K.0, SWELL_K.1);
                 self.h.tune(SWELL_K.0, SWELL_K.1);
                 self.w.target = bw * SWELL.0;
@@ -1357,25 +1473,35 @@ impl App {
             self.hover_since = None;
             if self.open {
                 let since = *self.leave_since.get_or_insert(t);
-                if t - since >= LEAVE_DELAY {
+                let delay = if self.clock_height.is_some() { 0.26 } else { LEAVE_DELAY };
+                if t - since >= delay {
                     self.open = false;
                     self.leave_since = None;
-                    self.w.tune(CLOSE.0, CLOSE.1);
-                    self.h.tune(CLOSE.0, CLOSE.1);
+                    self.w.tune(close.0, close.1);
+                    self.h.tune(close.0, close.1);
                     self.w.target = bw;
                     self.h.target = bh;
                     self.cancel_edit();
                     self.confirm_clear = None;
                 }
             } else {
-                self.w.tune(CLOSE.0, CLOSE.1);
-                self.h.tune(CLOSE.0, CLOSE.1);
+                self.w.tune(close.0, close.1);
+                self.h.tune(close.0, close.1);
                 self.w.target = bw;
                 self.h.target = bh;
             }
         }
-        let _ = inside;
-        if self.open {self.h.target=self.expanded_height();}
+        if self.open {
+            self.feedback.expand(t);
+            self.h.target=self.expanded_height();
+        } else if self.feedback.visible() {
+            // A new hint redirects the same moving surface, even during retraction.
+            let target = self.feedback.target(t);
+            let (k,zeta) = if target.is_some() { (480.0, 0.88) } else { CLOCK_CLOSE };
+            self.w.tune(k,zeta);
+            self.h.tune(k,zeta);
+            (self.w.target,self.h.target) = target.unwrap_or((bw,bh));
+        }
         let (prev_w,prev_h)=(self.w.pos,self.h.pos);
         self.w.step(dt);
         self.h.step(dt);

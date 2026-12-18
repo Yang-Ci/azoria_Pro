@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer } from "electron"
-import type { ControlRequest, DesktopApi, MusicControlRequest } from "../shared/contracts"
+import type { ControlRequest, DesktopApi, MusicControlRequest, MusicSnapshot } from "../shared/contracts"
 import type { ApiProviderInput } from "../shared/usage"
 
 const api: DesktopApi = {
@@ -15,6 +15,14 @@ const api: DesktopApi = {
   },
   computer: { snapshot: () => ipcRenderer.invoke("computer:snapshot") },
   desktop: {
+    frameless: process.platform === "linux",
+    windowAction: action => ipcRenderer.send("desktop:window-action", action),
+    onMaximized: callback => {
+      const listener = (_event: Electron.IpcRendererEvent, value: boolean) => callback(value)
+      ipcRenderer.on("desktop:maximized", listener)
+      ipcRenderer.send("desktop:window-action", "state")
+      return () => ipcRenderer.removeListener("desktop:maximized", listener)
+    },
     preferences: () => ipcRenderer.invoke("desktop:preferences"),
     updatePreferences: (input) => ipcRenderer.invoke("desktop:update-preferences", input),
     setTouchFollowMode: (enabled) => ipcRenderer.invoke("desktop:set-touch-follow-mode", enabled),
@@ -44,6 +52,22 @@ const api: DesktopApi = {
     testProvider: (input: ApiProviderInput) => ipcRenderer.invoke("usage:test-provider", input),
   },
   music: {
+    openMini: () => ipcRenderer.invoke("music:mini", "open"),
+    miniAction: action => ipcRenderer.invoke("music:mini", action),
+    onOpenPage: callback => {
+      const listener = () => callback()
+      ipcRenderer.on("music:open-page", listener)
+      return () => ipcRenderer.removeListener("music:open-page", listener)
+    },
+    onUpdate: callback => {
+      const listener = (_event: Electron.IpcRendererEvent, value: MusicSnapshot) => callback(value)
+      ipcRenderer.on("music:update", listener)
+      ipcRenderer.send("music:listen", true)
+      return () => {
+        ipcRenderer.removeListener("music:update", listener)
+        ipcRenderer.send("music:listen", false)
+      }
+    },
     snapshot: () => ipcRenderer.invoke("music:snapshot"),
     calibrate: (positionMs: number) => ipcRenderer.invoke("music:calibrate", positionMs),
     control: (request: MusicControlRequest) => ipcRenderer.invoke("music:control", request),
@@ -114,4 +138,4 @@ const api: DesktopApi = {
   },
 }
 
-contextBridge.exposeInMainWorld("azoria", api)
+contextBridge.exposeInMainWorld("azoria", process.argv.includes("--yangci-mini") ? { music: api.music } : api)

@@ -9,7 +9,11 @@ mod yangci;
 #[cfg(target_os = "linux")]
 mod linux_window;
 #[cfg(target_os = "linux")]
+mod linux_fullscreen;
+#[cfg(target_os = "linux")]
 mod linux_audio;
+#[cfg(target_os = "linux")]
+mod linux_context;
 
 struct Shell {
     app: App,
@@ -39,6 +43,8 @@ struct Shell {
     #[cfg(target_os = "linux")]
     linux_window: Option<linux_window::Window>,
     #[cfg(target_os = "linux")]
+    clock_screen_top: Option<f32>,
+    #[cfg(target_os = "linux")]
     audio_rx: std::sync::mpsc::Receiver<Option<(u32, bool)>>,
     #[cfg(target_os = "linux")]
     audio_tx: std::sync::mpsc::Sender<linux_audio::Action>,
@@ -51,7 +57,9 @@ struct Shell {
     #[cfg(target_os = "linux")]
     autostart: bool,
     /// v0.5.4：蓝牙音频设备（后台线程推送）与音量回声的静默窗口。
-    #[cfg(windows)]
+    #[cfg(target_os="linux")]
+    activity_rx: Option<std::sync::mpsc::Receiver<bool>>,
+    #[cfg(any(windows,target_os="linux"))]
     bt_rx: Option<std::sync::mpsc::Receiver<Vec<daozai::bt::Device>>>,
     bt: Vec<daozai::bt::Device>,
     bt_ready: bool,
@@ -101,7 +109,9 @@ impl Shell {
         let initial_input=daozai::input::State::read();
         #[cfg(windows)] let system_state=daozai::system::Snapshot::read();
         #[cfg(windows)] let system_rx=daozai::system::observe(cc.egui_ctx.clone(),system_state.clone(),initial_input);
-        #[cfg(target_os = "linux")] let (audio_rx, audio_tx) = linux_audio::start(cc.egui_ctx.clone());
+        #[cfg(target_os="linux")]
+        let clock_top = std::env::args().find_map(|arg| arg.strip_prefix("--yangci-clock=")?.parse().ok());
+        #[cfg(target_os = "linux")] let (audio_rx, audio_tx) = linux_audio::start(cc.egui_ctx.clone(), !mirror);
         Self {
             app,
             t0: Instant::now(),
@@ -126,6 +136,8 @@ impl Shell {
             #[cfg(target_os = "linux")]
             linux_window: linux_window::Window::new(cc),
             #[cfg(target_os = "linux")]
+            clock_screen_top: clock_top,
+            #[cfg(target_os = "linux")]
             audio_rx,
             #[cfg(target_os = "linux")]
             audio_tx,
@@ -139,6 +151,10 @@ impl Shell {
             autostart: false,
             #[cfg(windows)]
             bt_rx: Some(daozai::bt::spawn()),
+            #[cfg(target_os="linux")]
+            bt_rx: clock_top.is_some().then(daozai::bt::spawn),
+            #[cfg(target_os="linux")]
+            activity_rx: None,
             bt: Vec::new(),
             bt_ready: false,
             volume_quiet: Instant::now() - Duration::from_secs(5),
@@ -186,20 +202,31 @@ impl Shell {
 
     fn env(&mut self, ctx: &egui::Context) -> Env {
         let (clock, today, date) = local_now();
-        // 电量变化很慢，每 5 秒读一次就够
-        if self.sys.2.elapsed() > Duration::from_secs(5) {
+        let power_interval = if cfg!(target_os="linux") && !self.mirror { 1 } else { 5 };
+        if self.sys.2.elapsed() > Duration::from_secs(power_interval) {
             let (b, c) = read_power();
-            if self.app.settings.show_battery && self.sys.0.is_some() && self.sys.1!=c && self.app.settings.system_hud {self.app.alert(if c {"电源已连接"}else{"已切换电池供电"},b.map(|v|format!("当前电量 {v}%")).unwrap_or_else(||"桌面电源状态已更新".into()),5,false);}
+            if !self.app.clock_docked() && self.app.settings.show_battery && self.sys.0.is_some() && self.sys.1!=c && self.app.settings.system_hud {self.app.alert(if c {"电源已连接"}else{"已切换电池供电"},b.map(|v|format!("当前电量 {v}%")).unwrap_or_else(||"桌面电源状态已更新".into()),5,false);}
             if self.app.settings.show_battery && b.is_some_and(|v|v<=20) && !c && self.sys.0.is_some_and(|v|v>20) {self.app.alert("电量偏低",format!("剩余 {}% · 请连接电源",b.unwrap()),5,true);}
             self.sys = (b, c, Instant::now());
         }
         let ppp = ctx.pixels_per_point();
-        let origin = ctx.input(|i| i.viewport().outer_rect).map(|r| r.min).unwrap_or(Pos2::new(self.win_x, 0.0));
         #[cfg(target_os = "linux")]
-        let pointer = self.linux_window.as_ref().and_then(|window| window.cursor(ppp));
+        let cursor = self.linux_window.as_ref().and_then(|window| window.cursor(ppp))
+            .map(|(local, origin_y, pressed)| {
+                // If no top panel exists, retain the normal, visible island.
+                let clock_height = self.clock_screen_top.map(|top| origin_y - top)
+                    .filter(|height| (12.0..=72.0).contains(height));
+                self.app.set_clock_height(clock_height);
+                if clock_height.is_some() && local.y < 0.0 && pressed {
+                    self.app.hover_lock = true;
+                }
+                local
+            });
         #[cfg(not(target_os = "linux"))]
-        let pointer = cursor_logical(ppp);
-        let cursor = pointer.map(|(x, y)| Pos2::new(x - origin.x, y - origin.y));
+        let cursor = {
+            let origin = ctx.input(|i| i.viewport().outer_rect).map(|r| r.min).unwrap_or(Pos2::new(self.win_x, 0.0));
+            cursor_logical(ppp).map(|(x, y)| Pos2::new(x - origin.x, y - origin.y))
+        };
         Env {
             t: self.t0.elapsed().as_secs_f64(),
             clock,
@@ -211,7 +238,7 @@ impl Shell {
                 #[cfg(windows)] { Some(self.system_state.network) }
                 #[cfg(not(windows))] { None }
             },
-            cursor,
+            cursor: if self.app.fullscreen_hidden { None } else { cursor },
             idle_seconds: {
                 #[cfg(windows)] {Some(daozai::system::idle_seconds())}
                 #[cfg(not(windows))] {None}
@@ -285,15 +312,24 @@ impl eframe::App for Shell {
                 self.fullscreen=observation.fullscreen;
             }
             self.hidden=self.app.settings.hide_fullscreen&&self.fullscreen;
-            if let Some(rx)=&self.bt_rx {
-                while let Ok(found)=rx.try_recv(){ self.bt=found; self.bt_ready=true; }
-            }
             if let Some(rx)=&self.incoming {
                 while let Ok(event)=rx.try_recv(){match event {daozai::system::Incoming::Status(s)=>self.app.listener_status=s,daozai::system::Incoming::Message(a,id,b)=>{
                     let own=self.yangci.is_some() && (a.eq_ignore_ascii_case("YangCi") || id.eq_ignore_ascii_case("io.github.yang-ci.azoria-desktop"));
                     if !own {self.app.receive_notification(a,id,b);}
                 }}}
             }
+        }
+        #[cfg(any(windows,target_os="linux"))]
+        if let Some(rx)=&self.bt_rx {
+            while let Ok(found)=rx.try_recv(){ self.bt=found; self.bt_ready=true; }
+        }
+        #[cfg(target_os="linux")]
+        if self.clock_screen_top.is_some() && self.app.settings.smart_quiet {
+            let rx = self.activity_rx.get_or_insert_with(linux_context::watch);
+            if let Some(quiet)=rx.try_iter().last() {self.app.smart_quiet=quiet;}
+        } else {
+            self.activity_rx=None;
+            self.app.smart_quiet=false;
         }
         if let Some(bridge)=&mut self.yangci {
             if let Some(lyrics)=bridge.poll() {
@@ -306,6 +342,13 @@ impl eframe::App for Shell {
         }
         #[cfg(target_os = "linux")]
         while let Ok(volume) = self.audio_rx.try_recv() { self.audio = volume; }
+        #[cfg(target_os = "linux")]
+        {
+            if let Some(full) = self.linux_window.as_ref().and_then(|window| window.fullscreen_change()) {
+                self.fullscreen = full;
+            }
+            self.app.fullscreen_hidden = self.app.settings.hide_fullscreen && self.fullscreen;
+        }
         let env = self.env(ctx);
         // v0.5.5 邮件：开关 / 间隔 / 账号清单变了就重新对齐收信线程，再把事件交给界面。
         let sig=(self.app.settings.mail_enabled,self.app.settings.mail_interval,self.app.mail_accounts().to_vec());
@@ -343,6 +386,7 @@ impl eframe::App for Shell {
             .frame(egui::Frame::new().fill(Color32::TRANSPARENT))
             .show(ctx, |ui| {
                 let win = egui::Rect::from_min_size(ui.max_rect().min,egui::vec2(app::WIN_W,app::WIN_H));
+                if self.app.fullscreen_hidden { ui.set_invisible(); }
                 out = Some(self.app.frame(ui, win, &env));
             });
         let Some(out) = out else { return };
@@ -357,7 +401,11 @@ impl eframe::App for Shell {
         }
         #[cfg(target_os = "linux")]
         if let Some(window) = &mut self.linux_window {
-            window.update(out.hit, out.notice_hit, ctx.pixels_per_point());
+            if self.app.fullscreen_hidden {
+                window.update(egui::Rect::NOTHING, None, ctx.pixels_per_point());
+            } else {
+                window.update(out.hit, out.notice_hit, ctx.pixels_per_point());
+            }
         }
         for cmd in out.cmds {
             match cmd {
@@ -442,7 +490,7 @@ impl eframe::App for Shell {
         self.app.settings_ui(ctx, autostart);
         self.app.mail_reader_ui(ctx);
         #[cfg(windows)] let repaint_after=if self.hidden{Duration::from_secs(1)}else{out.repaint_after};
-        #[cfg(target_os = "linux")] let repaint_after=out.repaint_after.min(Duration::from_millis(100));
+        #[cfg(target_os = "linux")] let repaint_after=if self.app.fullscreen_hidden {Duration::from_millis(100)} else {out.repaint_after.min(Duration::from_millis(100))};
         #[cfg(not(any(windows, target_os = "linux")))] let repaint_after=out.repaint_after;
         ctx.request_repaint_after(repaint_after);
     }
@@ -509,20 +557,11 @@ fn read_power() -> (Option<u8>, bool) {
     }
 }
 
-#[cfg(not(windows))]
-fn read_power() -> (Option<u8>, bool) {
-    #[cfg(target_os = "linux")]
-    if let Ok(entries) = std::fs::read_dir("/sys/class/power_supply") {
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if std::fs::read_to_string(path.join("type")).ok().as_deref().map(str::trim) != Some("Battery") { continue; }
-            let level = std::fs::read_to_string(path.join("capacity")).ok().and_then(|s| s.trim().parse::<u8>().ok()).filter(|v| *v <= 100);
-            let status = std::fs::read_to_string(path.join("status")).unwrap_or_default();
-            return (level, matches!(status.trim(), "Charging" | "Full"));
-        }
-    }
-    (None, true)
-}
+#[cfg(target_os="linux")]
+fn read_power() -> (Option<u8>, bool) { linux_context::power() }
+
+#[cfg(not(any(windows,target_os="linux")))]
+fn read_power() -> (Option<u8>, bool) { (None,true) }
 
 #[cfg(windows)]
 fn cursor_logical(ppp: f32) -> Option<(f32, f32)> {

@@ -483,3 +483,223 @@ test('the cover cache evicts the least recently used track', () => {
   assert.equal(covers.get('track0').url, 'cover0')
   assert.equal(covers.has('track1'), false)
 })
+
+test('uses a late MPRIS cover immediately and refreshes a replaced image without changing tracks', async () => {
+  const time = fakeTime()
+  const manager = createManager(filename, time)
+  let version = '', reads = 0
+  manager.sidecar = async request => {
+    if (request.include_artwork) reads++
+    return { sessions: [sample({ sourceAppId: 'edge', detectedBy: 'mpris', trackId: 'fixed', artworkVersion: version,
+      artworkUrl: request.include_artwork ? 'data:image/png;base64,' + version : '' })] }
+  }
+  assert.equal((await manager.currentTrack()).artworkUrl, '')
+  assert.equal(reads, 0)
+  version = 'first'
+  assert.equal((await manager.currentTrack()).artworkUrl, 'data:image/png;base64,first')
+  await manager.currentTrack()
+  assert.equal(reads, 1)
+  version = 'second'
+  assert.equal((await manager.currentTrack()).artworkUrl, 'data:image/png;base64,second')
+  assert.equal(reads, 2)
+})
+
+test('retries a temporarily unreadable cover quickly, then backs off on repeated failures', async () => {
+  const time = fakeTime()
+  const manager = createManager(filename, time)
+  let reads = 0
+  manager.sidecar = async request => {
+    if (request.include_artwork) reads++
+    return { sessions: [sample({ artworkVersion: 'art', artworkUrl: request.include_artwork && reads === 3 ? 'image' : '' })] }
+  }
+  await manager.currentTrack()
+  time.mono += 249
+  await manager.currentTrack()
+  assert.equal(reads, 1)
+  time.mono += 1
+  await manager.currentTrack()
+  assert.equal(reads, 2)
+  time.mono += 499
+  await manager.currentTrack()
+  assert.equal(reads, 2)
+  time.mono += 1
+  assert.equal((await manager.currentTrack()).artworkUrl, 'image')
+})
+
+test('a slow MPRIS read cannot block playback or put stale art on the next song', async () => {
+  const manager = createManager(filename, fakeTime())
+  const image = deferred()
+  let version = 'a'
+  manager.sidecar = async request => {
+    if (request.include_artwork && version === 'a') return image.promise
+    return { sessions: [sample({ artworkVersion: version, artworkUrl: request.include_artwork ? version : '' })] }
+  }
+  assert.equal((await promptly(manager.currentTrack())).artworkUrl, '')
+  version = 'b'
+  assert.equal((await manager.currentTrack()).artworkUrl, 'b')
+  image.resolve({ sessions: [sample({ artworkVersion: 'a', artworkUrl: 'old' })] })
+  await Promise.all(manager.artworkRequests.values())
+  assert.equal((await manager.currentTrack()).artworkUrl, 'b')
+})
+
+test('upgrades a small browser preview in the background without changing playback or replacing large originals', async () => {
+  const manager = createManager(filename)
+  const png = size => {
+    const header = Buffer.from('89504e470d0a1a0a0000000d494844520000000000000000', 'hex')
+    header.writeUInt32BE(size, 16)
+    header.writeUInt32BE(size, 20)
+    return 'data:image/png;base64,' + header.toString('base64')
+  }
+  let size = 128, calls = 0
+  const hd = deferred()
+  manager.fetchCatalog = () => { calls++; return hd.promise }
+  manager.sidecar = async request => ({ sessions: [sample({
+    sourceAppId: 'edge', detectedBy: 'mpris', artworkVersion: String(size),
+    artworkUrl: request.include_artwork ? png(size) : '', durationMs: 0,
+  })] })
+  assert.equal((await promptly(manager.currentTrack())).artworkUrl, png(128))
+  assert.equal((await manager.currentTrack()).artworkUrl, png(128))
+  assert.equal(calls, 1)
+  hd.resolve({ artworkUrl: png(800), durationMs: 150000 })
+  await Promise.all(manager.catalogRequests.values())
+  const result = await manager.currentTrack()
+  assert.equal(result.artworkUrl, png(800))
+  assert.equal(result.durationMs, 0)
+  size = 1024
+  assert.equal((await manager.currentTrack()).artworkUrl, png(1024))
+  assert.equal(calls, 1)
+})
+
+test('browser artwork rejects an alternate release and requests 800px for a matching release', async () => {
+  const manager = new MusicManager(filename)
+  const original = global.fetch
+  const track = sample({ source: 'other', album: '录音室版', durationMs: 125000 })
+  let album = '现场版', duration = 125000, cover = ''
+  global.fetch = async address => {
+    const url = String(address)
+    if (url.includes('/api/search/get')) return Response.json({result:{songs:[
+      {id: 123, name: track.title, artists: [{name: track.artist}], album: {name: album}, duration},
+    ]}})
+    if (url.includes('/api/song/detail/')) return Response.json({songs:[{id:123, album:{picUrl:'https://p1.music.126.net/cover.jpg'}}]})
+    cover = url
+    throw new Error('offline')
+  }
+  try {
+    assert.equal(await manager.fetchCatalog(track), null)
+    album = track.album
+    duration += 10000
+    assert.equal(await manager.fetchCatalog(track), null)
+    assert.equal(cover, '')
+    duration = track.durationMs
+    assert.equal((await manager.fetchCatalog(track)).artworkUrl, '')
+    assert.equal(new URL(cover).searchParams.get('param'), '800y800')
+  } finally { global.fetch = original }
+})
+
+test('a failed media poll does not expose executable paths and recovers on the next poll', async () => {
+  const manager = createManager(filename)
+  manager.sidecar = async () => { throw new Error('Command failed: /home/example/sidecar {"operation":"current_media"}') }
+  const failed = await manager.snapshot()
+  assert.equal(failed.track, null)
+  assert.doesNotMatch(failed.message, /Command failed|sidecar|home|current_media/)
+  manager.findLyrics = async () => null
+  manager.sidecar = async () => ({sessions: [sample()]})
+  assert.equal((await manager.snapshot()).track.title, '测试歌曲')
+})
+
+const coverFilename = path.resolve(__dirname, '../src/main/music-cover-cache.ts')
+const coverModule = new Module(coverFilename, module)
+coverModule._compile(buildSync({
+  entryPoints: [coverFilename], bundle: true, write: false, platform: 'node', format: 'cjs', target: 'node20',
+}).outputFiles[0].text, coverFilename)
+const { MusicCoverCache } = coverModule.exports
+
+async function tempCovers(t) {
+  const fs = require('node:fs/promises')
+  const dir = await fs.mkdtemp(path.join(require('node:os').tmpdir(), 'yc-covers-'))
+  t.after(() => fs.rm(dir, { recursive: true, force: true }))
+  return { dir, fs }
+}
+
+test('restores HD art after browser and desktop restarts without matching a different release', async t => {
+  const { dir } = await tempCovers(t)
+  const hd = 'data:image/jpeg;base64,/9j/4AAQ'
+  let downloads = 0
+  async function read(trackId, album) {
+    const manager = new MusicManager(filename, fakeTime(), new MusicCoverCache(dir))
+    manager.sidecar = async request => ({ sessions: [sample({
+      sourceAppId: 'edge', detectedBy: 'mpris', trackId, album, artworkVersion: trackId,
+      artworkUrl: request.include_artwork ? 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAIAAAACA' : '',
+    })] })
+    manager.fetchCatalog = async () => {
+      downloads++
+      return { durationMs: 5000, artworkUrl: hd }
+    }
+    await manager.currentTrack()
+    await Promise.all(manager.catalogRequests.values())
+    return (await manager.currentTrack()).artworkUrl
+  }
+  assert.equal(await read('browser-one', '录音室'), hd)
+  assert.equal(downloads, 1)
+  assert.equal(await read('browser-two', '录音室'), hd)
+  assert.equal(downloads, 1)
+  await read('browser-three', '现场')
+  assert.equal(downloads, 2)
+})
+
+test('cover cache evicts oldest entries and ignores corrupt or empty data', async t => {
+  const { fs, dir } = await tempCovers(t)
+  const cache = new MusicCoverCache(dir, 240)
+  const image = { durationMs: 45000, artworkUrl: 'data:image/png;base64,AAAA' }
+  await cache.write('missing', { ...image, artworkUrl: '' })
+  assert.deepEqual(await fs.readdir(dir), [])
+  await cache.write('one', image)
+  const file = path.join(dir, (await fs.readdir(dir))[0])
+  await fs.utimes(file, 1, 1)
+  await cache.write('two', image)
+  assert.equal(await cache.read('one'), null)
+  assert.deepEqual(await cache.read('two'), image)
+  const saved = path.join(dir, (await fs.readdir(dir))[0])
+  await fs.writeFile(saved, (await fs.readFile(saved, 'utf8')).replace('AAAA', 'BBBB'))
+  assert.equal(await cache.read('two'), null)
+})
+
+test('desktop lyrics follow playback rate and stay exact when paused or scrubbing', () => {
+  const { desktopLyricPosition } = timingModule.exports
+  const track = sample({ playbackRate: 1.5 })
+  assert.equal(desktopLyricPosition(track, 1000, 0, false), 1180)
+  assert.equal(desktopLyricPosition(track, 1000, 100, true), 1100)
+  assert.equal(desktopLyricPosition({ ...track, status: 'paused' }, 1000, -100, false), 900)
+  assert.equal(track.positionMs, 1000)
+})
+
+test('LRC offsets apply to every timestamp, including tags after the lyrics', () => {
+  assert.deepEqual(parseSyncedLyrics('[00:00.10][00:01.50]重复句\n[offset:+250]'), [
+    { timeMs: 0, text: '重复句' }, { timeMs: 1250, text: '重复句' },
+  ])
+  assert.equal(parseSyncedLyrics('[offset: -200]\n[00:01.50]延后')[0].timeMs, 1700)
+})
+
+test('selects the matching recording and pushes late lyrics with a fresh playback timestamp', async () => {
+  const manager = createManager(filename, fakeTime())
+  const original = global.fetch
+  const updates = []
+  const answer = deferred()
+  manager.publish = value => updates.push(value)
+  manager.sidecar = async () => ({ sessions: [sample({ sourceAppId: 'edge', album: '专辑', durationMs: 200000 })] })
+  global.fetch = async () => answer.promise
+  try {
+    const initial = await manager.snapshot()
+    assert.equal(initial.lines.length, 0)
+    const recording = { artistName: '歌手', trackName: '测试歌曲' }
+    answer.resolve(Response.json([
+      { ...recording, duration: 260, syncedLyrics: '[00:04]错误版本' },
+      { ...recording, duration: 200, albumName: '专辑', syncedLyrics: '[00:01]正确版本' },
+    ]))
+    await manager.lyricRequests.get(manager.lyricKey(initial.track))
+    assert.equal(updates.length, 2)
+    assert.equal(updates[1].lines[0].text, '正确版本')
+    assert.equal(updates[1].track.sampledAt, 10000)
+    assert.notEqual(manager.lyricKey(initial.track), manager.lyricKey({ ...initial.track, album: '现场版' }))
+  } finally { global.fetch = original }
+})

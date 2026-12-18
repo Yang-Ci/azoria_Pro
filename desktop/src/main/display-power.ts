@@ -49,7 +49,8 @@ export class DisplayPowerManager {
       if (typeof data.linked !== "boolean" || typeof data.off !== "boolean" || !Array.isArray(data.targets) || data.off && !data.layout) throw new Error("invalid power settings")
       if (data.manualOverride && (typeof data.manualOverride.on !== "boolean" || data.manualOverride.until !== null && !Number.isFinite(data.manualOverride.until))) throw new Error("invalid manual override")
       if (data.automaticOffCheck && (!Number.isFinite(data.automaticOffCheck.periodEnd) || !Number.isFinite(data.automaticOffCheck.at) || data.automaticOffCheck.at < data.automaticOffCheck.periodEnd)) throw new Error("invalid automatic off check")
-      this.state = { ...defaults, ...data, schedule: data.schedule ? validateDisplaySchedule(data.schedule) : defaultDisplaySchedule() }
+      const schedule = data.schedule ? validateDisplaySchedule(data.schedule) : defaultDisplaySchedule()
+      this.state = { ...defaults, ...data, schedule, linked: !schedule.enabled && data.linked }
     } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") this.error = "外接屏恢复配置读取失败，原文件已保留" }
     this.monitor.setExternalPowerOff?.(this.state.off)
     let capturedLayout: DisplayLayout | undefined
@@ -75,7 +76,7 @@ export class DisplayPowerManager {
     return { supported: this.supported, off: this.state.off, linked: this.state.linked,
       externalCount: layout?.monitors.filter(item => !item.builtin).length || 0,
       internalAvailable: Boolean(layout?.monitors.some(item => item.builtin)),
-      scheduleActive: this.state.schedule.enabled ? !displaySchedulePaused(this.state.schedule, now) && !displayScheduleOn(this.state.schedule, now) : this.sleep.settings(now).active,
+      scheduleActive: this.state.schedule.enabled ? !displaySchedulePaused(this.state.schedule, now) && !displayScheduleOn(this.state.schedule, now) : this.state.linked && this.sleep.settings(now).active,
       schedule: structuredClone(this.state.schedule), plannedOn: displayScheduleOn(this.state.schedule, now),
       nextChangeAt: !this.state.schedule.enabled ? null : displaySchedulePaused(this.state.schedule, now)
         ? new Date(`${this.state.schedule.resumeDate}T00:00:00`).toISOString() : nextDisplayChange(this.state.schedule, now)?.toISOString() ?? null,
@@ -179,7 +180,7 @@ export class DisplayPowerManager {
   }
   private async on(manual: boolean, now: Date): Promise<void> {
     let wakeUntil = 0
-    if (manual && this.sleep.settings(now).active) {
+    if (manual && this.state.linked && this.sleep.settings(now).active) {
       const settings = this.sleep.settings(now); const end = new Date(now)
       end.setHours(Math.floor(settings.endMinutes / 60), settings.endMinutes % 60, 0, 0)
       if (end.getTime() <= now.getTime()) end.setDate(end.getDate() + 1)
@@ -250,9 +251,9 @@ export class DisplayPowerManager {
       else if (this.state.off) await this.on(false, now)
       return
     }
-    const active = this.sleep.settings(now).active
-    if (this.state.linked && active && now.getTime() >= this.state.wakeUntil) await this.off("schedule", now)
-    else if (this.state.off && this.state.reason === "schedule" && (!active || !this.state.linked)) await this.on(false, now)
+    const legacySleep = this.state.linked && this.sleep.settings(now).active
+    if (legacySleep && now.getTime() >= this.state.wakeUntil) await this.off("schedule", now)
+    else if (this.state.off && this.state.reason === "schedule" && !legacySleep) await this.on(false, now)
     else if (this.state.off) await this.maintainOff(capturedLayout)
   }
   sync(at?: Date): Promise<ExternalPowerState> {
@@ -289,8 +290,14 @@ export class DisplayPowerManager {
         await this.store({ ...this.state, manualOverride: null, wakeUntil: 0, automaticOffCheck: null })
         await this.syncNow(now)
       } else {
-        await this.store({ ...this.state, linked: action === "link-on", wakeUntil: 0, manualOverride: null, automaticOffCheck: null,
-          schedule: action === "link-on" ? { ...this.state.schedule, enabled: false, revision: this.state.schedule.revision + 1 } : this.state.schedule })
+        // Older Touch firmware sends these toggles separately from explicit off/on.
+        // Never let a toggle replace a weekly plan or cancel a manual hold.
+        if (this.state.schedule.enabled) {
+          if (action === "link-on") throw new Error("外接屏每周计划已启用，不能开启旧版 Touch 息屏联动")
+          return
+        }
+        if (this.state.linked === (action === "link-on")) return
+        await this.store({ ...this.state, linked: action === "link-on", wakeUntil: 0, manualOverride: null, automaticOffCheck: null })
         await this.syncNow(now)
       }
     }, now)

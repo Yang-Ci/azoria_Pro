@@ -26,10 +26,21 @@ export class BrightnessLinkManager {
   private results: BrightnessLinkSnapshot["results"] = []
   private queue: Promise<unknown> = Promise.resolve()
   private previewSequence = 0
+  private pendingBrightness = 0
   private linkGeneration = 0
   private suspended = false
   private readonly filename: string
   constructor(userData: string, private readonly monitor: MonitorController) { this.filename = path.join(userData, "brightness-link.json") }
+
+  get adjustingBrightness(): boolean { return this.pendingBrightness > 0 }
+
+  // Include the read before a relative adjustment. DDC can take longer than
+  // the lifetime of the previous HUD, even before the write has started.
+  private async trackBrightness<T>(work: () => Promise<T>): Promise<T> {
+    this.pendingBrightness++
+    try { return await work() }
+    finally { this.pendingBrightness-- }
+  }
 
   async initialize(): Promise<void> {
     try {
@@ -118,13 +129,16 @@ export class BrightnessLinkManager {
   setOffset(offset: number): Promise<BrightnessLinkSnapshot> {
     if (!Number.isInteger(offset) || offset < -100 || offset > 100) throw new Error("亮度偏移无效")
     const generation = this.linkGeneration
-    return this.serial(() => {
+    return this.trackBrightness(() => this.serial(() => {
       if (!this.enabled()) throw new Error("请先启用亮度联动")
       return this.apply(offset, "desktop-ui", true, () => generation === this.linkGeneration && this.enabled())
-    })
+    }))
   }
   control(request: ControlRequest, source: ControlSource): Promise<MonitorStatus> {
     if (request.control !== "brightness") return this.monitor.control(request, source)
+    return this.trackBrightness(() => this.controlBrightness(request, source))
+  }
+  private controlBrightness(request: ControlRequest, source: ControlSource): Promise<MonitorStatus> {
     const sequence = ++this.previewSequence
     const generation = this.linkGeneration
     const activeId = this.monitor.connectionSnapshot().displayId
@@ -144,12 +158,12 @@ export class BrightnessLinkManager {
   }
   adjust(delta: number): Promise<unknown> {
     const generation = this.linkGeneration
-    return this.serial(async () => {
+    return this.trackBrightness(() => this.serial(async () => {
       if (generation !== this.linkGeneration) return this.monitor.snapshot()
       if (this.enabled() && this.state.displays.length) return this.apply(this.state.offset + delta, "internal", true, () => generation === this.linkGeneration && this.enabled())
       const value = await this.monitor.brightness()
       return this.monitor.control({ control: "brightness", value: Math.max(0, Math.min(100, value + delta)), final: true }, "internal")
-    })
+    }))
   }
   saveScene(name: string): Promise<BrightnessLinkSnapshot> {
     if (typeof name !== "string" || !name.trim() || name.trim().length > 40) throw new Error("场景名称需为 1–40 个字符")
@@ -173,16 +187,16 @@ export class BrightnessLinkManager {
   }
   applyScene(id: string): Promise<BrightnessLinkSnapshot> {
     const generation = this.linkGeneration
-    return this.serial(() => this.useScene(id, generation))
+    return this.trackBrightness(() => this.serial(() => this.useScene(id, generation)))
   }
   nextScene(): Promise<BrightnessLinkSnapshot> {
     const generation = this.linkGeneration
-    return this.serial(async () => {
+    return this.trackBrightness(() => this.serial(async () => {
       if (generation !== this.linkGeneration) return this.snapshot()
       if (!this.state.scenes.length) throw new Error("请先保存一个亮度场景")
       const index = this.state.scenes.findIndex(item => item.id === this.state.activeSceneId)
       return this.useScene(this.state.scenes[(index + 1) % this.state.scenes.length]!.id, generation)
-    })
+    }))
   }
   deleteScene(id: string): Promise<BrightnessLinkSnapshot> {
     return this.serial(async () => {

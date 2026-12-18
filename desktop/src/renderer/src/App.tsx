@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
-import { Activity, Battery, Bluetooth, Cable, Check, FileUp, Radio, RefreshCw, Router, Settings, ShieldCheck, Sun, Volume2, VolumeX, Zap } from "lucide-react"
+import { Activity, AudioLines, Battery, Bluetooth, Cable, Check, Copy, Minus, Square, X, CodeXml, Cpu, FileUp, Monitor, Radio, RefreshCw, Router, Settings, ShieldCheck, SlidersHorizontal, Sun, Tablet, Volume2, VolumeX, Zap } from "lucide-react"
 import type { ControlName, ControlTarget, DiagnosticsReport, FirmwareImage, LanDevice, MonitorConnectionInfo, MonitorDisplaySummary, MonitorInputTarget, MonitorStatus, MonitorSystem, MonitorTransport, UsbDevice } from "../../shared/contracts"
 import { connectBle } from "./ble"
+import { InputDeck } from "./components/input-deck"
 import { YcBrand } from "./components/brand"
 import { ProfileWizard } from "./components/profile-wizard"
 import { WallpaperCard } from "./components/wallpaper-card"
@@ -16,7 +17,7 @@ import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, 
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
-import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog"
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog"
 import { Label } from "@/components/ui/label"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Separator } from "@/components/ui/separator"
@@ -26,20 +27,42 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 
 const emptyStatus: MonitorStatus = { brightness: 50, volume: 20, mute: false, input: "usbc" }
 const emptyConnection: MonitorConnectionInfo = { displayId: "1", displayName: "未检测到显示器", profileId: "generic-ddc", profileName: "通用 DDC/CI 显示器", summary: "未连接", availableTransports: [], transport: "unavailable" }
-const inputs: Array<{ value: ControlTarget; label: string }> = [
-  { value: "dp1", label: "DisplayPort" }, { value: "hdmi1", label: "HDMI 1" },
-  { value: "hdmi2", label: "HDMI 2" }, { value: "usbc", label: "USB-C" },
-  { value: "internal", label: "笔记本内屏" },
+const pages = [
+  { value: "control", label: "显示器", icon: Monitor },
+  { value: "music", label: "音乐歌词", icon: AudioLines },
+  { value: "usage", label: "Codex / API", icon: CodeXml },
+  { value: "touch", label: "AZORIA Touch", icon: Tablet },
+  { value: "computer", label: "电脑状态", icon: Cpu },
+  { value: "power", label: "电源", icon: Battery },
+  { value: "diagnostics", label: "诊断", icon: Activity },
+  { value: "developer", label: "开发者", icon: Cable },
 ]
 
-function MetricSlider({ icon, label, value, disabled, onCommit, onEditingChange }: { icon: React.ReactNode; label: string; value: number; disabled: boolean; onCommit(value: number): void; onEditingChange(editing: boolean): void }) {
+function MetricSlider({ icon, label, value, online, disabled, onCommit, onEditingChange, children }: {
+  icon: React.ReactNode
+  label: string
+  value: number
+  online: boolean
+  disabled: boolean
+  onCommit(value: number): void
+  onEditingChange(editing: boolean): void
+  children?: React.ReactNode
+}) {
   const [local, setLocal] = useState(value)
-  useEffect(() => setLocal(value), [value])
-  return <div className="grid grid-cols-[120px_1fr_48px] items-center gap-5 py-6">
-    <div className="flex items-center gap-3 text-sm text-zinc-300">{icon}<span>{label}</span></div>
-    <Slider value={[local]} max={100} step={1} disabled={disabled} onValueChange={(next) => { onEditingChange(true); setLocal(next[0] ?? 0) }} onValueCommit={(next) => { onEditingChange(false); onCommit(next[0] ?? 0) }} />
-    <span className="text-right font-mono text-sm tabular-nums text-white">{local}</span>
-  </div>
+  useEffect(() => { if (!disabled) setLocal(value) }, [value, disabled])
+  return <Card className="metric-panel">
+    <div className="metric-heading">
+      {icon}<h2>{label}</h2>{children}
+      <span className="metric-value">{online ? local : "–"}<small>%</small></span>
+    </div>
+    <Slider className="metric-slider" aria-label={label} value={[online ? local : 0]} max={100} step={1}
+      disabled={disabled || !online} onValueChange={next => setLocal(next[0] ?? 0)}
+      onPointerDown={() => { if (online && !disabled) onEditingChange(true) }}
+      onLostPointerCapture={() => onEditingChange(false)}
+      onPointerCancel={() => { onEditingChange(false); setLocal(value) }}
+      onValueCommit={(next) => { onEditingChange(false); onCommit(next[0] ?? 0) }} />
+    <div className="metric-scale" aria-hidden="true" />
+  </Card>
 }
 
 function transportLabel(transport: MonitorTransport, system?: MonitorSystem) {
@@ -70,6 +93,12 @@ export default function App() {
     return () => window.removeEventListener("pointerdown", observe)
   }, [])
   const [tab, setTab] = useState("control")
+  const { frameless, windowAction } = window.azoria.desktop
+  const [maximized, setMaximized] = useState(false)
+  useEffect(() => {
+    if (frameless) return window.azoria.desktop.onMaximized(setMaximized)
+  }, [frameless])
+  useEffect(() => window.azoria.music.onOpenPage?.(() => setTab("music")), [])
   const [touchFollowMode, setTouchFollowMode] = useState<boolean | null>(null)
   const [changingTouchMode, setChangingTouchMode] = useState(false)
   useEffect(() => { void window.azoria.desktop.preferences().then(value => setTouchFollowMode(value.touchFollowMode)).catch(() => setMessage("无法读取 Touch 模式")) }, [])
@@ -88,10 +117,20 @@ export default function App() {
   const [busy, setBusy] = useState(false)
   const [pendingControls, setPendingControls] = useState<Set<ControlName>>(() => new Set())
   const editingRef = useRef(false)
+  useEffect(() => {
+    editingRef.current = false
+    window.scrollTo(0, 0)
+  }, [tab])
   const pendingCountRef = useRef(0)
   const controlRequestsRef = useRef<Record<ControlName, number>>({ brightness: 0, volume: 0, mute: 0, input: 0 })
   const initializedRef = useRef(false)
-  const [message, setMessage] = useState("正在连接显示器")
+  const [message, setMessage] = useState("")
+  const [refreshing, setRefreshing] = useState(false)
+  useEffect(() => {
+    if (!message) return
+    const timeout = window.setTimeout(() => setMessage(""), 4200)
+    return () => window.clearTimeout(timeout)
+  }, [message])
   const [usb, setUsb] = useState<UsbDevice[]>([])
   const [usbDetecting, setUsbDetecting] = useState(false)
   const [lanDevices, setLanDevices] = useState<LanDevice[]>([])
@@ -114,7 +153,7 @@ export default function App() {
     if (!developerMode && tab === "developer") setTab("touch")
   }, [developerMode, tab])
 
-  const refresh = useCallback(async () => {
+  const refresh = useCallback(async (notify = false) => {
     try {
       await window.azoria.monitor.status()
       const next = await window.azoria.monitor.controlState()
@@ -124,12 +163,12 @@ export default function App() {
       setActiveDisplayId(next.connection.displayId)
       setInputTargets(next.targets)
       setOnline(next.connection.transport !== "unavailable")
-      setMessage("显示器已连接")
+      if (notify) setMessage(next.connection.transport !== "unavailable" ? "显示器已连接" : "未检测到可用显示器")
     }
     catch (error) {
       if (pendingCountRef.current) return
       setOnline(false)
-      setMessage(error instanceof Error ? error.message : "显示器未连接")
+      if (notify) setMessage(error instanceof Error ? error.message : "显示器未连接")
     }
   }, [])
   const refreshDisplays = useCallback(async () => {
@@ -152,7 +191,7 @@ export default function App() {
     }
     catch { /* The background loop will retry the next DDC/CI read. */ }
   }, [])
-  const detectUsb = useCallback(async () => {
+  const detectUsb = useCallback(async (notify = true) => {
     setUsbDetecting(true)
     try {
       const devices = await window.azoria.device.listUsb()
@@ -160,7 +199,7 @@ export default function App() {
       setSelectedUsb((current) => devices.some((device) => device.path === current) ? current : devices[0]?.path || "")
       setVerifiedChip("")
       const verified = devices.find((device) => device.verified)
-      setMessage(verified ? `已识别 ${verified.name}` : "未检测到可用的 Touch USB 连接")
+      if (notify) setMessage(verified ? `已识别 ${verified.name}` : "未检测到可用的 Touch USB 连接")
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "USB 检测失败")
     } finally {
@@ -212,7 +251,7 @@ export default function App() {
       initializedRef.current = true
       void refresh()
       void refreshDisplays()
-      void detectUsb()
+      void detectUsb(false)
       void discoverLan()
     }
     const statusTimer = window.setInterval(() => {
@@ -346,69 +385,80 @@ export default function App() {
     }).catch((error) => setMessage(error instanceof Error ? error.message : "固件选择失败"))
   }
 
-  return <div className="min-h-screen bg-black text-white selection:bg-white selection:text-black">
-    <header className="drag-region flex h-20 items-center justify-between border-b border-white/10 px-8 pl-24">
+  const locked = busy || pendingControls.size > 0
+  const sliderProps = {
+    online, disabled: locked,
+    onEditingChange: (editing: boolean) => { editingRef.current = editing },
+  }
+  const reload = async () => {
+    setRefreshing(true)
+    try { await Promise.all([refresh(true), refreshDisplays()]) }
+    finally { setRefreshing(false) }
+  }
+  return <Tabs value={tab} onValueChange={setTab} className="desktop-shell" data-mac={navigator.platform.startsWith("Mac")}>
+    <header className="drag-region desktop-header" data-frameless={frameless} data-maximized={maximized}>
       <YcBrand />
-      <div className="no-drag flex items-center gap-3">
-        <Badge variant="outline" className="h-8 gap-2 border-white/10 bg-zinc-950 px-3 font-normal text-zinc-300"><span className={`h-1.5 w-1.5 rounded-full ${online ? "bg-white" : "bg-zinc-700"}`} />{message}</Badge>
-        <Button variant="outline" size="icon" className="border-white/10 bg-black" onClick={() => void refresh()}><RefreshCw /></Button>
-        <Dialog><DialogTrigger asChild><Button variant="outline" size="icon" className="border-white/10 bg-black"><Settings /></Button></DialogTrigger><DialogContent><DialogHeader><DialogTitle>YangCi 设置</DialogTitle></DialogHeader><div className="flex items-center justify-between rounded-lg border border-white/10 p-4"><Label htmlFor="developer-mode">开发者模式</Label><Switch id="developer-mode" checked={developerMode} onCheckedChange={setDeveloperMode} /></div><div className="flex items-center justify-between gap-3 rounded-lg border border-white/10 p-4"><Label>显示器配置表</Label><div className="flex gap-2"><ProfileWizard onConnectionChange={setConnection} /><Button variant="outline" onClick={importProfile}><FileUp />加载</Button></div></div></DialogContent></Dialog>
-      </div>
+      <TabsList className="no-drag desktop-nav" aria-label="功能导航">
+        {pages.map(({ value, label, icon: Icon }) => value === "developer" && !developerMode ? null :
+          <TabsTrigger key={value} value={value}><Icon size={16} />{label}</TabsTrigger>
+        )}
+        <TabsTrigger value="settings" aria-label="设置" title="设置" className="header-tool settings-tool"><Settings size={18} /></TabsTrigger>
+      </TabsList>
+      <Button variant="ghost" size="icon" className="header-tool refresh-tool" aria-label="刷新显示器" title="刷新显示器"
+        disabled={refreshing || locked} onClick={() => void reload()}><RefreshCw className={refreshing ? "animate-spin" : ""} /></Button>
+      {frameless && <div className="window-buttons no-drag" role="group" aria-label="窗口控制">
+        <button type="button" aria-label="最小化" title="最小化" onClick={() => windowAction("minimize")}><Minus size={16} /></button>
+        <button type="button" aria-label={maximized ? "还原窗口" : "最大化"} title={maximized ? "还原窗口" : "最大化"}
+          onClick={() => windowAction("maximize")}>{maximized ? <Copy size={13} /> : <Square size={13} />}</button>
+        <button type="button" aria-label="关闭窗口" title="关闭窗口" onClick={() => windowAction("close")}><X size={16} /></button>
+      </div>}
     </header>
 
-    <main className="mx-auto max-w-[1180px] px-8 py-8">
-      <Tabs value={tab} onValueChange={setTab}>
-        <TabsList className="mb-6 bg-zinc-950">
-         <TabsTrigger value="control">显示器</TabsTrigger>
-         <TabsTrigger value="music">音乐歌词</TabsTrigger>
-         <TabsTrigger value="usage">Codex / API</TabsTrigger>
-         <TabsTrigger value="touch">AZORIA Touch</TabsTrigger>
-         <TabsTrigger value="computer">电脑状态</TabsTrigger>
-         <TabsTrigger value="settings">设置</TabsTrigger>
-         <TabsTrigger value="diagnostics">诊断</TabsTrigger>
-          <TabsTrigger value="power" className="gap-1"><Battery className="h-4 w-4" />电源</TabsTrigger>
-          {developerMode && <TabsTrigger value="developer">开发者</TabsTrigger>}
-        </TabsList>
-
-        <TabsContent value="control" className="grid gap-5 lg:grid-cols-[1.45fr_.7fr]">
-          <Card>
-            <CardHeader className="flex flex-row items-start justify-between space-y-0">
-              <div>
-                <CardTitle>显示器控制</CardTitle>
-                <CardDescription>{connection.displayName}</CardDescription>
-              </div>
-              <Select value={activeDisplayId} disabled={busy || pendingControls.size > 0} onValueChange={(value) => void changeDisplay(value)}>
-                <SelectTrigger className="w-56"><SelectValue placeholder="选择显示器" /></SelectTrigger>
-                <SelectContent>
-                  {displays.map((display) => <SelectItem key={display.id} value={display.id}>{display.name}</SelectItem>)}
-                </SelectContent>
-              </Select>
-            </CardHeader>
-            <CardContent><MetricSlider icon={<Sun />} label="亮度" value={status.brightness} disabled={busy || pendingControls.size > 0 || !online} onEditingChange={(editing) => { editingRef.current = editing }} onCommit={(value) => void setControl("brightness", value)} /><Separator />{internalPanel && <p className="text-sm text-muted-foreground">音量和静音控制当前默认播放设备（包括耳机）。</p>}<MetricSlider icon={<Volume2 />} label={internalPanel ? "系统音量" : "音量"} value={status.volume} disabled={busy || pendingControls.size > 0 || !online} onEditingChange={(editing) => { editingRef.current = editing }} onCommit={(value) => void setControl("volume", value)} /></CardContent>
-          </Card>
-          <div className="grid gap-5">
-            <Card>
-              <CardHeader><CardTitle>快捷控制</CardTitle><CardDescription>自动匹配显示器与输入源</CardDescription></CardHeader>
-              <CardContent className="grid grid-cols-2 gap-2">
-                {inputs.map((input) => {
-                  const target = inputTargets.find(item => item.input === input.value)
-                  const selected = status.input === input.value && target?.displayId === activeDisplayId
-                  return <Button key={input.value} variant={selected ? "default" : "outline"} aria-pressed={selected}
-                    className="h-auto min-h-16 flex-col gap-1 px-2 py-3" disabled={busy || [...pendingControls].some(control => control !== "input") || !target || target.action === "unavailable"}
-                    onClick={() => void setControl("input", input.value)}>
-                    <span className="flex items-center gap-2">{selected && <Check />}{input.label}</span>
-                    <span className="max-w-full truncate text-xs opacity-65">{target?.displayName || "请选择匹配的显示器"}</span>
-                  </Button>
-                })}
-              </CardContent>
-            </Card>
-            <Card><CardContent className="pt-6"><Button variant={status.mute ? "default" : "outline"} className="h-12 w-full" disabled={busy || pendingControls.size > 0 || !online} onClick={() => void setControl("mute", !status.mute)}>{status.mute ? <VolumeX /> : <Volume2 />}{status.mute ? "取消静音" : "静音"}</Button></CardContent></Card>
-          </div>
-          <div className="lg:col-span-2"><BrightnessLinkCard displays={displays} onMessage={setMessage} onChanged={() => void refreshSnapshot()} /></div>
-        </TabsContent>
+    <main className="desktop-main">
+      <TabsContent value="control">
+        <div className="control-heading">
+          <h1>显示器控制</h1>
+          <span className="connection-state" data-online={online}>{online ? "已连接" : "未连接"}</span>
+          <Select value={activeDisplayId} disabled={locked || !displays.length} onValueChange={(value) => void changeDisplay(value)}>
+            <SelectTrigger className="display-picker" aria-label="选择显示器">
+              <Monitor size={17} />
+              <SelectValue>{displays.find(display => display.id === activeDisplayId)?.name || connection.displayName}</SelectValue>
+            </SelectTrigger>
+            <SelectContent>
+              {displays.map((display) => <SelectItem key={display.id} value={display.id}>{display.name}</SelectItem>)}
+            </SelectContent>
+          </Select>
+          <Dialog>
+            <DialogTrigger asChild><Button variant="outline" className="profile-trigger"><SlidersHorizontal />配置表</Button></DialogTrigger>
+            <DialogContent>
+              <DialogHeader><DialogTitle>显示器配置表</DialogTitle><DialogDescription>{connection.profileName}</DialogDescription></DialogHeader>
+              <div className="flex gap-2"><ProfileWizard onConnectionChange={setConnection} /><Button variant="outline" onClick={importProfile}><FileUp />加载</Button></div>
+            </DialogContent>
+          </Dialog>
+        </div>
+        <InputDeck current={status.input} displayId={activeDisplayId} targets={inputTargets} online={online}
+          pending={pendingControls.has("input")} disabled={busy || [...pendingControls].some(control => control !== "input")}
+          onSelect={value => void setControl("input", value)} />
+        <div className="metric-grid">
+          <MetricSlider {...sliderProps} icon={<Sun />} label="亮度" value={status.brightness} onCommit={value => void setControl("brightness", value)} />
+          <MetricSlider {...sliderProps} icon={status.mute ? <VolumeX /> : <Volume2 />} label={internalPanel ? "系统音量" : "音量"}
+            value={status.volume} onCommit={value => void setControl("volume", value)}>
+            {internalPanel && <span className="text-xs text-muted-foreground" title="音量和静音控制当前默认播放设备（包括耳机）。">默认设备</span>}
+            <Button variant="outline" size="sm" className="mute-button" aria-pressed={status.mute} disabled={locked || !online}
+              onClick={() => void setControl("mute", !status.mute)}><VolumeX />{status.mute ? "取消静音" : "静音"}</Button>
+          </MetricSlider>
+        </div>
+        <BrightnessLinkCard displays={displays} onMessage={setMessage} onChanged={() => void refreshSnapshot()} />
+      </TabsContent>
 
        <TabsContent value="computer"><ComputerStatusCard /></TabsContent>
-       <TabsContent value="settings"><DesktopSettingsCard onMessage={setMessage} /></TabsContent>
+       <TabsContent value="settings" className="space-y-5">
+         <DesktopSettingsCard onMessage={setMessage} />
+         <Card className="flex items-center justify-between p-6">
+           <Label htmlFor="developer-mode">开发者模式</Label>
+           <Switch id="developer-mode" checked={developerMode} onCheckedChange={setDeveloperMode} />
+         </Card>
+       </TabsContent>
 
         <TabsContent value="power">
           <PowerPage />
@@ -486,7 +536,7 @@ export default function App() {
           <Card><CardHeader><CardTitle className="flex items-center gap-2"><Cable />固件刷写</CardTitle></CardHeader><CardContent className="space-y-4">{usb.length > 1 && <Select value={selectedUsb} onValueChange={(value) => { setSelectedUsb(value); setVerifiedChip("") }}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent>{usb.map((device) => <SelectItem key={device.path} value={device.path}>{device.name}</SelectItem>)}</SelectContent></Select>}{selectedDevice ? <div className="rounded-lg border border-white/10 bg-black p-4 text-sm text-zinc-400"><div className="flex items-center justify-between gap-3"><p className="text-white">{selectedDevice.name}</p><Badge variant="outline" className="border-white/10">{verifiedChip || (selectedDevice.verified ? "USB 身份已验证" : "ESP32-S3 候选设备")}</Badge></div><p className="mt-2 font-mono text-xs">{selectedDevice.path}</p></div> : <div className="rounded-lg border border-dashed border-white/10 p-8 text-center text-sm text-zinc-500">没有可刷写的 AZORIA Touch</div>}<Button variant="outline" className="w-full" onClick={selectFirmware}><FileUp />{firmware ? `${firmware.name} · ${firmware.version}` : "选择固件"}</Button><AlertDialog><AlertDialogTrigger asChild><Button className="w-full" disabled={touchFollowMode !== false || !selectedUsb || !firmware || busy}><Zap />刷写固件</Button></AlertDialogTrigger><AlertDialogContent><AlertDialogHeader><AlertDialogTitle>刷写 AZORIA Touch {firmware?.version}？</AlertDialogTitle><AlertDialogDescription>目标 {verifiedChip || "ESP32-S3"}，固件校验通过后写入。</AlertDialogDescription></AlertDialogHeader><AlertDialogFooter><AlertDialogCancel>取消</AlertDialogCancel><AlertDialogAction onClick={() => { if (!firmware) return; setBusy(true); void window.azoria.device.verifyUsb(selectedUsb).then((identity) => { setVerifiedChip(identity.chip); return window.azoria.device.flash(selectedUsb, firmware.path, firmware.sha256) }).then(() => { setMessage("固件刷写完成"); void detectUsb(); void discoverLan() }).catch((error) => setMessage(error instanceof Error ? error.message : "身份校验或刷写失败")).finally(() => setBusy(false)) }}>校验并开始刷写</AlertDialogAction></AlertDialogFooter></AlertDialogContent></AlertDialog></CardContent></Card>
           <Card><CardHeader><CardTitle className="flex items-center gap-2"><ShieldCheck />开发诊断</CardTitle></CardHeader><CardContent className="space-y-3 text-sm"><div className="flex justify-between rounded-lg border border-white/10 p-4"><span className="text-zinc-400">显示器配置表</span><span>{connection.profileName}</span></div><div className="flex justify-between rounded-lg border border-white/10 p-4"><span className="text-zinc-400">控制路径</span><span>{transportLabel(connection.transport, displays.find((display) => display.id === connection.displayId)?.system)}</span></div><div className="flex justify-between rounded-lg border border-white/10 p-4"><span className="text-zinc-400">USB 候选过滤</span><span>Espressif + MAC</span></div><div className="flex justify-between rounded-lg border border-white/10 p-4"><span className="text-zinc-400">刷写前校验</span><span>ESP32-S3 + MAC 一致</span></div></CardContent></Card>
         </TabsContent>}
-      </Tabs>
     </main>
-  </div>
+    {message && <div className="desktop-notice" role="status">{message}</div>}
+  </Tabs>
 }

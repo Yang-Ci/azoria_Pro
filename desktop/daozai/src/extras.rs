@@ -202,6 +202,7 @@ impl App {
         // 通知仅保存在本次运行的内存中。
         self.history.push_front(a.clone());
         self.history.truncate(50);
+        if self.smart_quiet && a.title != "电量偏低" { return; }
         if self.settings.notifications {
             if system {
                 self.pending
@@ -230,6 +231,13 @@ impl App {
         self.notification_bell_until=self.t+4.5;
     }
     pub(crate) fn tick_alerts(&mut self) {
+        if self.smart_quiet {
+            self.notification_bell_until = 0.0;
+            self.alerts.retain(|alert| alert.title == "电量偏低");
+            if self.notice.as_ref().is_some_and(|alert| alert.title != "电量偏低") {
+                self.notice = None;
+            }
+        }
         if self
             .notice
             .as_ref()
@@ -951,6 +959,11 @@ impl App {
                         settings_card(ui,|ui|{
                             setting_row(ui,"系统状态","音量、充电、网络和键盘状态",&mut self.settings.system_hud);
                             ui.separator();
+                            #[cfg(target_os="linux")]
+                            {
+                                setting_row(ui,"智能免打扰","会议、录屏和演示时暂停主屏自动提示",&mut self.settings.smart_quiet);
+                                ui.separator();
+                            }
                             setting_row(ui,"岛仔提醒","在岛上显示饮水、专注和待办提醒",&mut self.settings.notifications);
                         });
                         settings_label(ui,"应用通知");

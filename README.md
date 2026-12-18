@@ -93,6 +93,57 @@ player exposes those capabilities. Click a lyric line to seek; when seeking is
 unavailable, clicking can calibrate lyric timing. Connected Touch devices receive
 track information, lyrics, and playback state.
 
+Open the **mini player** from the music toolbar or the tray. Drag the window
+into place, toggle always-on-top, or expand it to return to the music page.
+Both windows share playback progress and the current lyric line. Use the timer
+button to shift lyrics for one song in 0.1-second steps, up to 10 seconds in
+either direction.
+
+<img src="docs/images/yangci-mini-player.png" alt="Mini player with artwork, current lyric, playback controls and seek bar" width="400">
+
+If the player reports the title before the artwork, YangCi continues to check
+for the cover and looks for a higher-resolution version in the background.
+It caches successful catalog matches locally and uses a default record sleeve
+when no cover is available.
+
+### Information island on Windows and Linux X11
+
+Enable the island in **Settings → Top information island** (顶部信息岛).
+Choose the YangCi pill or native Daozai (岛仔原版). Both control the display
+selected in the main window and respect linked brightness. In Daozai, expand
+the panel and select **屏** to reach display controls. The YangCi tray menu
+also opens island settings.
+
+#### Using the GNOME clock on the primary display
+
+In a Linux X11 session, select native Daozai and include the primary display in
+the island display selection. The island retracts into the top clock when idle.
+Choose multiple displays or all displays to keep lyrics visible on secondary
+screens. Each screen keeps its own appearance settings.
+
+![The hovered song card with previous, pause and next buttons](docs/images/yangci-clock-controls.png)
+
+| Action | What appears on the primary display |
+| --- | --- |
+| Hover over the clock | With a track available, artwork and title appear after about 0.2 seconds. Stay for about 0.8 seconds total to open the full panel. Without a track, the panel opens after about 0.4 seconds. |
+| Change tracks or move onto the song card | The card appears for three seconds. Hover over it to keep it open and reveal previous, play or pause, and next. |
+| Adjust volume or brightness | One silver bar transitions between controls. While the display responds, an animation takes the place of the brightness reading. |
+| Connect headphones or change power source | See the Bluetooth device name and battery level when reported, or the computer battery level when plugging in or unplugging power. |
+
+**Smart Do Not Disturb** is on by default. The primary island checks the active
+window title and PipeWire stream activity locally to recognize meetings,
+screen recording and presentations. Recognition depends on the application.
+Suppressed hints expire without replay. To disable it, open **Island settings** from the tray and choose
+**Notifications, mail and calendar → Notifications → System prompts** (系统提示). Fullscreen hiding works per display.
+
+On Linux, media sessions use `playerctl`, system volume uses `pactl`, Bluetooth
+uses `bluetoothctl`, and stream detection uses `pw-dump`. The island currently
+requires X11. If all selected displays disconnect, it falls back to the primary
+display until they reconnect.
+
+The native island is based on [smallmb/Dz](https://github.com/smallmb/Dz).
+Its license and asset notices ship with the component.
+
 ### Touch setup, wallpaper, and scheduled sleep
 
 ![YangCi desktop: Touch connection, Wi-Fi setup, scheduled sleep, and wallpaper](docs/images/yangci-desktop-touch.jpg)
@@ -107,6 +158,20 @@ track information, lyrics, and playback state.
 | Screen orientation | In Touch Settings, rotate clockwise by 90° through 0°, 90°, 180°, and 270°. The saved direction syncs over Wi-Fi or BLE; Touch rotates its interface, touch coordinates, and still / video wallpaper together. Requires the updated Touch firmware. |
 | Diagnostics | View control success rate, average / P95 latency, route failures, readback mismatches, and recent events. |
 | Profiles and development | Use the profile wizard or import a profile in Settings. Enable the normally hidden Developer page to select an application firmware image, verify device identity and file hash, and flash over USB. |
+
+### External display sleep and the Touch backlight
+
+On Ubuntu GNOME, use **Power** to set a weekly schedule for external displays.
+While that schedule is enabled, the independent Touch sleep timer and the
+legacy link switch cannot override it. You can still turn external displays
+off or restore them manually from the Touch power page.
+
+Enable **Touch follows external displays** in the weekly schedule to keep the
+backlight on for 10 minutes after the displays actually turn off. For example,
+turning the displays off manually at 18:35 leaves Touch lit until 18:45.
+By default, Touch also wakes 10 minutes before the next scheduled display wake.
+Set either interval to zero to synchronize that transition. Keep YangCi running
+in the desktop session to apply the schedule.
 
 ## AZORIA Touch interface
 
@@ -207,9 +272,12 @@ azoria-display-control/
 
 ```bash
 npm install
-npm run sidecar:build
+npm run daozai:build
 npm run dev
 ```
+
+`npm run dev` builds the display sidecar. Run `npm run daozai:build` before
+using the native island in development and after changing its Rust code.
 
 On first launch, YangCi creates its local key material and device
 configuration inside the application data directory. Wi-Fi credentials, local

@@ -336,3 +336,28 @@ test('a damaged desktop config recovers its identity from backup and preserves t
   await assert.rejects(loadConfig(directory), /备份/)
   assert.equal(await readFile(filename, 'utf8'), 'broken')
 })
+
+test('brightness activity starts before the DDC read and lasts until all writes settle', async t => {
+  const { link, monitor } = await fixture(t)
+  const writes = []
+  monitor.control = () => new Promise((resolve, reject) => writes.push({ resolve, reject }))
+  let finishRead
+  monitor.brightness = () => new Promise(resolve => { finishRead = resolve })
+  const first = link.adjust(-5)
+  assert.equal(link.adjustingBrightness, true)
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(writes.length, 0)
+  finishRead(100)
+  await new Promise(resolve => setImmediate(resolve))
+  const second = link.control({ control: 'brightness', value: 70, final: true }, 'touch')
+  writes[0].resolve(monitor.snapshot())
+  await first
+  assert.equal(link.adjustingBrightness, true)
+  writes[1].reject(new Error('DDC unavailable'))
+  await assert.rejects(second, /DDC unavailable/)
+  assert.equal(link.adjustingBrightness, false)
+  const volume = link.control({ control: 'volume', value: 30 }, 'desktop-ui')
+  assert.equal(link.adjustingBrightness, false)
+  writes[2].resolve(monitor.snapshot())
+  await volume
+})

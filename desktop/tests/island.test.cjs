@@ -213,3 +213,77 @@ test('a managed island exit preserves the selected state across restart, and exp
   assert.equal(third.snapshot().enabled, false)
   assert.equal(third.natives.size, 0)
 })
+
+test('GNOME clock hover applies only to the primary native island, including after primary changes', { skip: process.platform !== 'linux' }, async t => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'yangci-clock-'))
+  const previous = process.env.XDG_CURRENT_DESKTOP
+  process.env.XDG_CURRENT_DESKTOP = 'ubuntu:GNOME'
+  const island = new IslandWindow(directory, true, { snapshot: async () => ({}) })
+  t.after(async () => {
+    island.dispose()
+    if (previous === undefined) delete process.env.XDG_CURRENT_DESKTOP
+    else process.env.XDG_CURRENT_DESKTOP = previous
+    await rm(directory, { recursive: true, force: true })
+  })
+  island.supported = true
+  island.nativePath = () => process.execPath
+  displays = [1, 2].map(id => ({ id, bounds: { y: id === 1 ? 0 : -80 }, workArea: { x: (id - 1) * 1920, y: 32, width: 1920 } }))
+  await island.initialize()
+  await island.update({ enabled: true, displayId: 'all', style: 'daozai' })
+  const clock = id => island.natives.get(String(id)).child.args.find(item => item.startsWith('--yangci-clock='))
+  assert.equal(clock(1), '--yangci-clock=0')
+  assert.equal(clock(2), undefined)
+  displays.reverse()
+  screens.emit('display-metrics-changed')
+  assert.equal(clock(2), '--yangci-clock=-80')
+  assert.equal(clock(1), undefined)
+})
+
+test('GNOME pushes level changes to the clock without duplicating artwork or polling music', { skip: process.platform !== 'linux' }, async t => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'yangci-hud-'))
+  const previous = process.env.XDG_CURRENT_DESKTOP
+  process.env.XDG_CURRENT_DESKTOP = 'GNOME'
+  let brightness = 30
+  let calls = 0
+  let brightnessPending = false
+  const levels = () => ({ brightnessPending, monitorName: '显示器', monitorAvailable: true, monitor: { brightness, volume: 50 } })
+  let track = { title: 'First', artist: 'Artist', status: 'playing', artworkUrl: 'cover' }
+  const island = new IslandWindow(directory, true, {
+    levels, snapshot: async () => { calls++; return { music: { track }, ...levels() } },
+  })
+  t.after(async () => {
+    island.dispose()
+    if (previous === undefined) delete process.env.XDG_CURRENT_DESKTOP
+    else process.env.XDG_CURRENT_DESKTOP = previous
+    await rm(directory, { recursive: true, force: true })
+  })
+  island.supported = true
+  island.nativePath = () => process.execPath
+  displays = [1, 2].map(id => ({ id, bounds: { y: 0 }, workArea: { x: (id - 1) * 1920, y: 32, width: 1920 } }))
+  await island.initialize()
+  await island.update({ enabled: true, displayId: 'all', style: 'daozai' })
+  await new Promise(resolve => setImmediate(resolve))
+  const clock = island.natives.get('1').child.stdin
+  const mirror = island.natives.get('2').child.stdin
+  clock.read(); mirror.read()
+  const baseline = calls
+  brightnessPending = true
+  island.publishLevels()
+  assert.deepEqual(JSON.parse(clock.read().toString()), { command: 'levels', ...levels() })
+  brightnessPending = false
+  brightness = 86
+  island.publishLevels()
+  island.publishLevels()
+  assert.deepEqual(JSON.parse(clock.read().toString()), { command: 'levels', ...levels() })
+  assert.equal(mirror.read(), null)
+  assert.equal(calls, baseline)
+  track = { ...track, title: 'Second' }
+  island.musicChanged({ track })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(JSON.parse(clock.read().toString()).music.track.title, 'Second')
+  island.musicChanged({ track: { ...track, positionMs: 1500 } })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(calls, baseline + 1)
+  island.dispose()
+  assert.equal(island.levelsTimer, undefined)
+})

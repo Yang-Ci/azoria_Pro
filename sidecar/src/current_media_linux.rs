@@ -1,6 +1,7 @@
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 use std::fs;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::PathBuf;
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -79,6 +80,17 @@ fn artwork_data_url(url: &str, include_artwork: bool) -> String {
     format!("data:{mime};base64,{}", STANDARD.encode(bytes))
 }
 
+// A browser can publish its cover after the title, or replace it without
+// changing the track ID. Report changes without reading the file on every poll.
+fn artwork_version(url: &str) -> String {
+    if url.is_empty() {
+        return String::new();
+    }
+    let mut hash = DefaultHasher::new();
+    url.hash(&mut hash);
+    format!("{:016x}", hash.finish())
+}
+
 fn number(value: &str) -> Option<i64> {
     value
         .trim()
@@ -139,11 +151,13 @@ pub fn get(include_artwork: bool) -> Result<Value, String> {
                 .get(3)
                 .and_then(|value| number(value))
                 .map(|value| value / 1000);
+            let artwork = columns.get(7).unwrap_or(&"").trim();
             Some(json!({
                 "title": title,
                 "artist": columns.get(5).unwrap_or(&"").trim(),
                 "album": columns.get(6).unwrap_or(&"").trim(),
-                "artworkUrl": artwork_data_url(columns.get(7).unwrap_or(&"").trim(), include_artwork),
+                "artworkVersion": artwork_version(artwork),
+                "artworkUrl": artwork_data_url(artwork, include_artwork),
                 "trackId": columns.get(8).unwrap_or(&"").trim(),
                 "sourceAppId": columns.first().unwrap_or(&"").trim(),
                 "status": status,
@@ -192,6 +206,15 @@ mod tests {
         assert_eq!(image_mime(b"\x89PNG\r\n\x1a\nrest"), Some("image/png"));
         assert_eq!(image_mime(b"\xff\xd8\xffrest"), Some("image/jpeg"));
         assert_eq!(image_mime(b"not an image"), None);
+    }
+
+    #[test]
+    fn artwork_version_tracks_late_and_replaced_covers() {
+        assert_eq!(artwork_version(""), "");
+        let first = artwork_version("file:///tmp/cover1");
+        assert!(!first.is_empty());
+        assert_eq!(first, artwork_version("file:///tmp/cover1"));
+        assert_ne!(first, artwork_version("file:///tmp/cover2"));
     }
 }
 

@@ -101,6 +101,7 @@ pub struct Settings {
     pub show_battery: bool,
     pub resident_order: Vec<usize>,
     pub system_hud: bool,
+    pub smart_quiet: bool,
     pub read_notifications:bool,
     pub notifications: bool,
     pub sound: bool,
@@ -127,7 +128,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { pet: true, minimal: false, browser_minimal: false, visible_pages: [true; 8], show_battery: true, resident_order: Vec::new(), system_hud: true, read_notifications:false, notifications: true, sound: false, lyrics_enabled:true, island_lyrics:false, hide_fullscreen: true, focus_minutes: 25, rest_minutes: 5, water_minutes: 45, serving_ml: 250, water_start: 9, water_end: 22, mail_enabled: true, mail_code: true, mail_interval: 120, mail_ics: 15, ignored_mail_events: Vec::new(), calendar_prompt: true, calendar_auto_sync: true }
+        Self { pet: true, minimal: false, browser_minimal: false, visible_pages: [true; 8], show_battery: true, resident_order: Vec::new(), system_hud: true, smart_quiet: true, read_notifications:false, notifications: true, sound: false, lyrics_enabled:true, island_lyrics:false, hide_fullscreen: true, focus_minutes: 25, rest_minutes: 5, water_minutes: 45, serving_ml: 250, water_start: 9, water_end: 22, mail_enabled: true, mail_code: true, mail_interval: 120, mail_ics: 15, ignored_mail_events: Vec::new(), calendar_prompt: true, calendar_auto_sync: true }
     }
 }
 
@@ -149,6 +150,7 @@ impl Settings {
                     for enabled in &mut s.visible_pages[v.len()..]{*enabled=v.bytes().any(|b|b==b'1');}
                 }
                 "read_notifications" => s.read_notifications=v=="1",
+                "smart_quiet" => s.smart_quiet = v != "0",
                 "system_hud" => s.system_hud = v != "0",
                 "notifications" => s.notifications = v != "0",
                 "sound" => s.sound = v == "1",
@@ -186,6 +188,7 @@ impl Settings {
                 ("resident_order".into(),self.resident_order.iter().map(usize::to_string).collect::<Vec<_>>().join(",")),
                 ("show_battery".into(), (self.show_battery as u8).to_string()),
                 ("read_notifications".into(),(self.read_notifications as u8).to_string()),
+                ("smart_quiet".into(), (self.smart_quiet as u8).to_string()),
                 ("system_hud".into(), (self.system_hud as u8).to_string()),
                 ("notifications".into(), (self.notifications as u8).to_string()),
                 ("sound".into(), (self.sound as u8).to_string()),

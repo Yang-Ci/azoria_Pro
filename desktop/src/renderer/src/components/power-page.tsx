@@ -11,7 +11,7 @@ const emptyData: PowerData = { available: false, batteryLevel: null, batteryStat
 const emptyPower: ExternalPowerState = { supported: false, off: false, externalCount: 0, internalAvailable: false, linked: false, scheduleActive: false, busy: false, error: null }
 
 function BatteryBar({ value }: { value: number | null }) {
-  return <div className="h-3 overflow-hidden rounded-full bg-zinc-800"><div className={`h-full transition-[width] duration-300 motion-reduce:transition-none ${value !== null && value <= 20 ? "bg-orange-400" : "bg-green-500"}`} style={{ width: `${value ?? 0}%` }} /></div>
+  return <div className="h-3 overflow-hidden rounded-full bg-zinc-800"><div className={`h-full transition-[width] duration-300 motion-reduce:transition-none ${value !== null && value <= 20 ? "bg-orange-400" : "bg-primary"}`} style={{ width: `${value ?? 0}%` }} /></div>
 }
 
 export function PowerPage() {
