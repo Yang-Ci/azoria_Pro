@@ -1,6 +1,6 @@
 //! 岛仔：Windows 顶部「灵动岛」。
 //!
-//! - `app` / `pages`：与平台无关的界面与动效（外壳与录制器共用）
+//! - `app` / `pages`：与平台无关的界面与动效
 //! - `anim` / `paint` / `shape` / `theme`：弹簧、矢量绘制、面板轮廓、配色字体
 //! - `model` / `lyrics` / `smtc` / `icons`：数据、歌词、系统媒体、文件图标
 //! - `native` / `tray`：仅 Windows 的窗口区域、命中穿透与托盘
@@ -43,5 +43,4 @@ pub mod tray;
 #[cfg(test)]
 mod ui_tests;
 #[cfg(test)]
-#[path = "bin/daozai-record/raster.rs"]
 mod preview_raster;

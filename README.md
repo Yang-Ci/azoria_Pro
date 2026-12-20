@@ -233,15 +233,6 @@ the documentation's demo cover does not replace live track artwork.
 
 Desktop screenshots come from the React interface. The Home, Codex, and Music views come from the December 9 LVGL previews, using sample quota data and the fictional track “星夜” by YangCi Demo. See the [screenshot and asset notes](docs/images/README.md).
 
-For the enclosure, print `hardware/enclosure/v3/azoria-touch-all-v3.stl` to produce
-the front, rear, and both stand designs on one plate. The [V3 package](hardware/enclosure/v3/)
-contains five STL files and [printing instructions](hardware/enclosure/v3/README.md).
-
-The [CUKTECH 10 Ultra charging station package](hardware/enclosure/charging-station-v2/README.md)
-adds the charger base, rear panel, cable cover, four reel bays, and adjustable Touch screen.
-Rear-cover corrections were synchronized on 2026-10-06. Print the fit coupons before assembly.
-[Download the complete station print package](hardware/enclosure/charging-station-v2/cuktech-desktop-station-v2-2026-10-06.zip).
-
 ## Architecture and device capabilities
 
 - Electron + React desktop UI with allowlisted IPC into local services.
@@ -415,12 +406,11 @@ run these from the repository root:
 
 ```bash
 npm run typecheck
-node --test desktop/tests/*.test.cjs
 npm run sidecar:test
 npm run build
 ```
 
-Also run `npm run usage:test` for Codex / API quota changes. Build firmware separately:
+Build the Touch firmware separately.
 
 ```bash
 pio run --project-dir firmware -e viewe_uedx48480040e_wb_a
@@ -598,6 +588,12 @@ asset. Report built, installed, flashed, and pushed outcomes independently.
 Other monitors may work through standard DDC/CI, but model-specific input codes
 and USB HID mappings must be verified on real hardware before being added as a
 built-in profile.
+
+### Touch enclosure and stands
+
+Print the [R4.5 front frame](hardware/azoria-touch-front-r4.5-tap.stl) and [R4.6 magnetic rear cover](hardware/azoria-touch-rear-r4.6-tap.stl) in millimetres at 100% scale. Tap the front frame for M2 screws and the rear PCB posts for M3 screws. Secure the 43 mm magnetic base before installing the PCB.
+
+The [V3 dock](hardware/azoria-touch-stand-dock-v3.stl) and [V3 frame stand](hardware/azoria-touch-stand-frame-v3.stl) are separate prints. Their fit with the 23.22 mm thick R4.6 assembly has yet to be verified.
 
 ## Display transport model
 

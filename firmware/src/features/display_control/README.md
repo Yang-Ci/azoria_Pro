@@ -23,5 +23,4 @@ Wi-Fi 状态中的 `touchInputTargets` 和 BLE 的 `S3` 回复按 DP、HDMI 1、
 
 首页 `Codex / API` 与 `PC Status` 入口仅在按下后移动不超过 10 px 时响应点击；
 一旦超出范围，即使滑回原位也不会进入页面。下拉背光面板会消耗当前触摸，
-松手后需重新触摸才能操作面板或其他入口。使用 `python3 scripts/preview_controls.py`
-（在 firmware 目录）验证真实 LVGL 触摸事件、下拉手势及滑块提交。
+松手后需重新触摸才能操作面板或其他入口。

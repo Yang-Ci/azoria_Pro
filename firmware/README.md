@@ -35,7 +35,7 @@ USB `AZORIA_POWER_SCROLL` 可运行往返滑动诊断；仅诊断期间输出 `P
 其中 `ms` 为绘制耗时，`copy_us` / `sync_us` / `wait_us` 分别为复制、同步及等待扫描的耗时，
 `reuse=1` 表示使用增量滑动。启用行缓存时，`skip_px` 为跳过写入的像素数，
 `pattern_px` 为直接从缓存写入的像素数。绘制耗时不能直接当作实际交互帧率。
-USB `AZORIA_POWER` / `AZORIA_POWER_CLOSE` 可打开 / 关闭电源页，配合 `AZORIA_SCREENSHOT CURRENT` 验证真实画面。`python firmware/scripts/preview_controls.py` 可渲染 LVGL 电源页并检查入口与息屏命令。
+USB `AZORIA_POWER` / `AZORIA_POWER_CLOSE` 可打开 / 关闭电源页，配合 `AZORIA_SCREENSHOT CURRENT` 验证真实画面。
 
 ## 构建
 
@@ -106,7 +106,6 @@ TF 卡在 `/yangci-wallpapers` 按 SHA-256 保存当前壁纸和播放列表中�
 
 首页长按「壁纸」打开「壁纸与收藏」，可直接进入「动态相册」。相册支持横滑或点箭头翻页，点缩略图播放。锁定按钮显示当前壁纸编号。桌面端同步后保留浏览页，触摸过程中延迟刷新。回忆相册读取卡上的 `/yangci-memories.bin`，可离线翻看信息岛收藏、上下滑动阅读长文。像素宠物首次打开会把六帧猫咪动画存入 `/yangci-pet.px1`，离线可摸摸或打盹，连接桌面播放音乐时会变换动作。
 
-在项目根目录运行 `python firmware/scripts/preview_album.py` 可用实际 LVGL 页面、模拟 TF 卡数据和指针输入检查两种入口、翻页、选片、锁定、同步及空状态。脚本需要 GCC/G++、Pillow 和 PlatformIO 已安装的 LVGL 依赖，输出位于 `out/touch-album-preview/`。
 使用板载闪存时，Touch 在后台下载并校验原包。空间够放两张时，校验成功后再替换；
 仅够放新壁纸时，先释放旧壁纸再下载。如果这时断网，Touch 会在恢复连接后重试。
 桌面端显示的可接收容量已计入可释放的旧壁纸空间。4 KiB 下载缓冲按需分配到 PSRAM，
@@ -159,10 +158,7 @@ Touch 每 15 秒获取桌面缓存；桌面在后台检查 Codex 额度并按服
 无需一直打开桌面额度标签。支持 Wi-Fi 和分页蓝牙同步，API 查询凭据只保存在电脑。
 离线、暂停、查询失败和过期采样会保留或标明已有数据，重置后等待下一次真实采样。
 
-可使用 `python scripts/preview_usage.py`（在 firmware 目录，需要 GCC/G++ 和 Pillow）
-渲染实际 LVGL 页面并验证额度边界、小数、空状态、隐藏服务名称、切页、完整金额、
-切账户、离线及周期结束交互。USB 调试
-命令 `AZORIA_USAGE 0` / `AZORIA_USAGE 1` 打开对应页，配合 `AZORIA_SCREENSHOT` 抓图。
+USB 调试命令 `AZORIA_USAGE 0` / `AZORIA_USAGE 1` 打开对应页，配合 `AZORIA_SCREENSHOT` 抓图。
 
 当前硬件验证：VIEWE UEDX48480040E-WB-A V1.3、480×480 GC9503、FT6336U、16MB
 Flash 和 8MB PSRAM。

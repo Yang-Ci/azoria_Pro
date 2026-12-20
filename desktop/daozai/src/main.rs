@@ -82,17 +82,9 @@ impl Shell {
         let mirror = managed && std::env::args().any(|arg|arg=="--yangci-mirror");
         let mut app = App::new(&cc.egui_ctx, Options { fetch_lyrics: !managed, ..Options::default() });
         if mirror { app.settings.notifications=false; app.settings.mail_enabled=false; app.settings.calendar_auto_sync=false; }
-        #[cfg(feature="record")] let quota_demo=std::env::var("DAOZAI_QUOTA_DEMO").is_ok();
-        #[cfg(not(feature="record"))] let quota_demo=false;
-        if !quota_demo{app.quota_initialize(managed && cfg!(target_os = "linux"));}
+        app.quota_initialize(managed && cfg!(target_os = "linux"));
         if std::env::args().any(|arg|arg=="--settings"){app.open_settings();}
         if std::env::args().any(|arg|arg=="--calendar"){app.open_calendar(None);}
-        #[cfg(feature="record")]
-        if std::env::var("DAOZAI_MAIL_DEMO").is_ok(){app.mail_demo();}
-        #[cfg(feature="record")]
-        if std::env::var("DAOZAI_CAL_DEMO").is_ok(){app.calendar_demo();}
-        #[cfg(feature="record")]
-        if let Ok(mode)=std::env::var("DAOZAI_QUOTA_DEMO"){app.quota_demo(&mode);}
         let media = smtc::shared();
         if !managed { smtc::spawn_poller(media.clone(),cc.egui_ctx.clone()); }
         let yangci = managed.then(|| yangci::Bridge::start(cc.egui_ctx.clone()));
@@ -359,21 +351,14 @@ impl eframe::App for Shell {
         }
         while let Some(ev)=self.mail.try_recv(){self.app.mail_event(ev);}
         // 日程连接或自动同步开关变化时下发给工作线程。
-        // 录制/截图演示用的是假账号，别让真服务去连（会立刻失败、把状态改成红色）。
-        #[cfg(feature="record")]
-        let cal_demo=std::env::var("DAOZAI_CAL_DEMO").is_ok();
-        #[cfg(not(feature="record"))]
-        let cal_demo=false;
-        let cal=if cal_demo{None}else{self.app.calendar_config()};
+        let cal = self.app.calendar_config();
         let auto_sync=self.app.settings.calendar_auto_sync;
         if (cal.as_ref(),auto_sync)!=(self.cal_sig.0.as_ref(),self.cal_sig.1){
             self.cal.configure(cal.clone(),auto_sync);
             self.cal_sig=(cal,auto_sync);
         }
         while let Some(ev)=self.cal.try_recv(){self.app.calendar_event(ev);}
-        #[cfg(feature="record")] let quota_demo=std::env::var("DAOZAI_QUOTA_DEMO").is_ok();
-        #[cfg(not(feature="record"))] let quota_demo=false;
-        if !quota_demo && !self.mirror {
+        if !self.mirror {
             let config=self.app.quota_config();let sig=(config.enabled,config.accounts.iter().cloned().map(|mut a|{a.alias.clear();a.pinned=false;a}).collect::<Vec<_>>());
             if self.quota_sig.as_ref()!=Some(&sig) || self.quota_at.elapsed()>Duration::from_secs(180){
                 let accounts:Vec<_>=sig.1.iter().filter(|a|sig.0 && a.enabled && a.id!="__yangci_codex__").cloned().collect();

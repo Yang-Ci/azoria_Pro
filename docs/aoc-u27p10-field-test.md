@@ -132,8 +132,6 @@ Desktop 复用已工作的 DDC 路径；后台亮度查询改为每 5 秒一次�
 
 测试后恢复原亮度。以上是 Desktop 至显示器的调用耗时，不包含手指操作和 Touch 网络传输。测量后进一步将后台周期从 2 秒降为 5 秒，并在第二次稳定性读取前检查待处理控制；已开始的 DDC 事务无法中途取消。`control.dequeued.queueMs` 单独记录排队时间，`control.success.reusedPreview` 标识是否复用了预览写入。
 
-回归检查：`node --test desktop/tests/monitor-latency.test.cjs`。覆盖预览合并、相同值去重、不同最终值、失败重试、回读不一致和后台查询让路。
-
 | 现象 | 优先排查 |
 | --- | --- |
 | EDID 可见但 DDC 通信失败 | 改为直连 DP/HDMI，移除 hub、KVM、转换器；确认 DDC/CI 开关 |

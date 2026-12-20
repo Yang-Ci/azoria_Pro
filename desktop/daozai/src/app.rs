@@ -1,7 +1,4 @@
-//! 灵动岛主体：状态、悬停形变、切页、顶栏与公共层。与平台无关——
-//! Windows 外壳（`main.rs`）和无窗口录制器（`daozai-record`）共用同一份代码。
-//!
-//! 时间一律来自 `Env::t`（秒），不直接读系统时钟，所以录屏可逐帧复现。
+//! 灵动岛主体负责状态、悬停形变和切页。动画时间来自 `Env::t`（秒）。
 
 use crate::extras::{Alert, PetState};
 use crate::anim::{self, lerp, smoothstep, Spring};
@@ -60,7 +57,7 @@ const SWELL_K: (f32, f32) = (420.0, 0.8);
 const PAGE_SLIDE: f32 = 46.0;
 
 pub struct Options {
-    /// 是否联网查歌词（录制/测试时关掉）。
+    /// 是否联网查歌词。由桌面端提供歌词时关闭。
     pub fetch_lyrics: bool,
     /// 吉祥物在多久无操作后出现（秒）。
     pub pet_idle: f64,
@@ -656,160 +653,6 @@ impl App {
     pub(crate) fn mail_accounts_changed(&mut self) {
         mail::save_accounts(&self.mail.accounts);
         self.pending.push(Cmd::MailSync);
-    }
-
-    /// 录制/截图用的邮件样例（只在 `record` feature 下编译）。
-    ///
-    /// `DAOZAI_MAIL_DEMO=1|code` 面板带验证码，`=list` 只列邮件，`=fail` 用假授权码走一次
-    /// 「测试连接失败」，方便在没有真实邮箱时验收失败路径。
-    #[cfg(feature = "record")]
-    pub fn mail_demo(&mut self) {
-        use mail::{Account, Item, Provider, Status};
-        let mode = std::env::var("DAOZAI_MAIL_DEMO").unwrap_or_default();
-        self.settings_tab = 7;
-        if mode == "fail" {
-            self.mail.form.provider = Provider::Qq;
-            self.mail.form.email = "test@qq.com".into();
-            self.mail.form.password = "invalid-auth-code".into();
-            self.mail.note = "test@qq.com：正在测试连接…".into();
-            self.pending.push(Cmd::MailTest(
-                Account { email: "test@qq.com".into(), provider: Provider::Qq, enabled: true },
-                "invalid-auth-code".into(),
-            ));
-            return;
-        }
-        self.mail.accounts = vec![
-            Account { email: "tang@qq.com".into(), provider: Provider::Qq, enabled: false },
-            Account { email: "hi@icloud.com".into(), provider: Provider::ICloud, enabled: false },
-        ];
-        for a in &self.mail.accounts {
-            self.mail.status.insert(a.email.clone(), Status::Ready);
-        }
-        // 会议演示：开始时间设成 10 分钟后，正好落在默认 15 分钟提前量里，
-        // 启动即触发一次「会议提醒」。
-        let mstart = chrono::Local::now().timestamp() + 600;
-        let mat = chrono::DateTime::from_timestamp(mstart, 0)
-            .map(|d| d.with_timezone(&chrono::Local).format("%m-%d %H:%M").to_string())
-            .unwrap_or_default();
-        let rows = [
-            (
-                "GitHub",
-                "[GitHub] Please verify your device",
-                "09:41",
-                Some("482913"),
-                "We noticed a sign-in attempt from a new device. Enter 482913 to finish signing in. If this wasn't you, secure your account now.",
-                None,
-            ),
-            (
-                "Apple",
-                "Your Apple ID verification code",
-                "09:38",
-                None,
-                "Your Apple ID code is 573104. Don't share it with anyone. If you didn't request it, you can ignore this message.",
-                None,
-            ),
-            (
-                "腾讯企业邮",
-                "会议邀请：周五方案评审",
-                "09:12",
-                None,
-                "本周五 14:30 在三楼会议室评审 v0.5.5 方案，请提前十分钟到场。会议邀请见附件。",
-                Some((mstart, mat)),
-            ),
-            (
-                "顺丰速运",
-                "您的快件已到达菜鸟驿站",
-                "08:57",
-                None,
-                "您的快件已到达菜鸟驿站（望京 SOHO T1 店），请凭取件码 6-3-2 在 20:00 前领取。",
-                None,
-            ),
-        ];
-        let with_code = mode != "list";
-        self.mail.recent = rows
-            .iter()
-            .enumerate()
-            .map(|(i, (from, subject, time, code, summary, meeting))| Item {
-                account: "tang@qq.com".into(),
-                from: (*from).into(),
-                subject: (*subject).into(),
-                time: (*time).into(),
-                code: if with_code { (*code).map(str::to_string) } else { None },
-                summary: (*summary).into(),
-                links: Vec::new(),
-                meeting: meeting.as_ref().map(|(start, at)| mail::Meeting { all_day:false, end:None, title: "周五方案评审".into(), start: *start, at: at.clone(), uid: "demo-ics-1".into() }),
-                uid: 900 - i as u32,
-            })
-            .collect();
-        self.mail.note = "tang@qq.com：连接成功".into();
-        self.page = 5;
-        self.dots_target();
-    }
-
-    /// 录制/截图用的日程样例（只在 `record` feature 下编译）。
-    ///
-    /// `DAOZAI_CAL_DEMO=paste|fail|connected|alert`。
-    #[cfg(feature = "record")]
-    pub fn calendar_demo(&mut self) {
-        use calendar::Provider;
-        let mode = std::env::var("DAOZAI_CAL_DEMO").unwrap_or_default();
-        self.calendar.form.provider = Provider::Feishu;
-        self.calendar.form.username = "demo***@feishu.example".into();
-        self.settings_tab = 8;
-        self.settings_open = true;
-        self.settings.calendar_prompt = false;
-        let later = |secs: i64| chrono::Local::now().timestamp() + secs;
-        let label = |ts: i64| {
-            chrono::DateTime::from_timestamp(ts, 0)
-                .map(|d| d.with_timezone(&chrono::Local).format("%m-%d %H:%M").to_string())
-                .unwrap_or_default()
-        };
-        let demo_cfg = calendar::Config {
-            provider: Provider::Feishu,
-            username: "demo***@feishu.example".into(),
-            href: Some("https://caldav.feishu.cn/calendars/8f3c2d7a-1111-2222-3333-444455556666/".into()),
-            server: None,
-        };
-        match mode.as_str() {
-            "paste" => {
-                self.calendar.form.username =
-                    "服务器地址：https://caldav.feishu.cn/calendars/\n用户名：demo***@feishu.example\n密码：demo-pass-123".into();
-                if let Some((u, p)) = calendar::parse_paste(&self.calendar.form.username) {
-                    self.calendar.form.username = u;
-                    self.calendar.form.password = p;
-                    self.calendar.note = "已从粘贴内容拆出用户名和密码，服务器地址已按平台填好".into();
-                }
-            }
-            "fail" => {
-                self.calendar.form.password = "demo-pass-123".into();
-                self.calendar.note = calendar::human_error(Provider::Feishu, Some(401));
-                self.calendar.note_error = true;
-            }
-            "connected" => {
-                let a = later(3600);
-                let b = later(6 * 3600);
-                self.calendar.form.password = "demo-pass-123".into();
-                self.calendar.events = vec![
-                    mail::Meeting { all_day:false, end:None, title: "产品评审".into(), start: a, at: label(a), uid: "demo-cal-1".into() },
-                    mail::Meeting { all_day:false, end:None, title: "设计周会".into(), start: b, at: label(b), uid: "demo-cal-2".into() },
-                ];
-                self.calendar.config = Some(demo_cfg.clone());
-                self.calendar.connected = true;
-                self.calendar.last_sync = calendar::now_label();
-                self.calendar.note.clear();
-                self.calendar.note_error = false;
-            }
-            "alert" => {
-                let s = later(600);
-                self.calendar.events =
-                    vec![mail::Meeting { all_day:false, end:None, title: "飞书日程：产品评审".into(), start: s, at: label(s), uid: "demo-cal-alert".into() }];
-                self.calendar.config = Some(demo_cfg.clone());
-                self.calendar.connected = true;
-                self.calendar.last_sync = calendar::now_label();
-                self.settings_open = false;
-            }
-            _ => {}
-        }
     }
 
     /// v0.5.4：把系统音量与蓝牙设备状态同步进界面；只在连接/断开时提示一次。
@@ -1957,7 +1800,7 @@ impl App {
         }
     }
 
-    /// 外部直接提供歌词（录制演示用）。
+    /// 接收桌面端提供的歌词。
     pub fn set_lyrics(&mut self, title: &str, artist: &str, duration: f64, l: lyrics::Lyrics) {
         self.ly = LyricsState { key: format!("{title}|{artist}|{duration:.0}"), lyrics: Some(l), ..Default::default() };
     }

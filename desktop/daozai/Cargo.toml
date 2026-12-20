@@ -15,15 +15,6 @@ path = "src/lib.rs"
 name = "daozai"
 path = "src/main.rs"
 
-# 无窗口演示录制器：脚本驱动 + 软件光栅化，输出 RGBA 帧流给 ffmpeg。
-[[bin]]
-name = "daozai-record"
-path = "src/bin/daozai-record/main.rs"
-required-features = ["record"]
-
-[features]
-record = []
-
 [patch.crates-io]
 imap = { path = "vendor/imap" }
 eframe = { path = "vendor/eframe" }
@@ -45,7 +36,7 @@ chrono = "0.4"
 chrono-tz = "0.10"
 rrule = "0.14.0"
 
-# Linux 下 winit 至少要一个后端才能编译（只用于开发/录制，正式目标是 Windows）。
+# Linux 下 winit 至少要一个后端才能编译（只用于开发，正式目标是 Windows）。
 [target.'cfg(target_os = "linux")'.dependencies]
 x11rb = "0.13"
 libc = "0.2"

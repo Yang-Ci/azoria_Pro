@@ -240,6 +240,12 @@ azoria-display-control/
 当前针对 VIEWE UEDX48480040E-WB-A V1.3、480×480 GC9503 RGB LCD、FT6336U
 触摸屏和 16MB Flash / 8MB PSRAM 验证。显示器控制目前已验证 LG 32UQ85R；其他型号需要单独确认 DDC 或 USB HID 映射。
 
+### Touch 外壳与支架
+
+将 [R4.5 前框](hardware/azoria-touch-front-r4.5-tap.stl)与 [R4.6 磁座后盖](hardware/azoria-touch-rear-r4.6-tap.stl)配套打印，单位选毫米，比例设为 100%。前框攻 M2 螺纹，后盖的电路板支柱攻 M3 螺纹。先锁紧直径 43 mm 的磁座，再安装电路板。
+
+两款支架可单独打印，分别为 [V3 底座式支架](hardware/azoria-touch-stand-dock-v3.stl)和 [V3 框式支架](hardware/azoria-touch-stand-frame-v3.stl)。R4.6 合壳后厚约 23.22 mm，两款支架与新版外壳的适配情况尚未实测。
+
 ## 快速开始
 
 开发环境需要 Node.js 22 或更高版本与 Rust；仅构建小屏固件时需要 PlatformIO。
@@ -301,16 +307,6 @@ TF 卡时优先使用卡内存储，壁纸包最大 24 MB。未插卡时使用�
 桌面端从视频开头截取最多 10 秒，生成 480×480、约 6 帧/秒的动态壁纸。实际播放速度取决于画面内容。已有视频需重新导入才能应用新参数。
 
 首页长按「壁纸」进入「壁纸与收藏」。展开 YangCi 信息岛并点「收藏」，可将当前信息和壁纸封面保存到「回忆相册」。配对的 Touch 同步后，可离线按日期翻看，上下滑动阅读长文。打开「像素宠物」可摸摸小猫，静置约 20 秒会打盹，连接桌面并播放音乐时会戴上耳机。用 TF 卡播放壁纸时，小猫偶尔会从底边探头。轻点小猫会让它缩回去，轻点壁纸返回首页，在小猫上也可以左右滑切换或长按选片。
-
-需要一次完成外壳和支架打印时，使用
-`hardware/enclosure/v3/azoria-touch-all-v3.stl`；该文件包含前壳、后盖和两种背部支架。
-[V3 文件夹](hardware/enclosure/v3/)包含 5 个 STL，单独打印与装配说明见
-[V3 打印说明](hardware/enclosure/v3/README.md)。
-
-桌面充电站使用独立的 [酷态科 10 Ultra 可调屏幕外壳包](hardware/enclosure/charging-station-v2/README.md)，
-包含底座、后板、线盖、四线仓挡片、可调屏框及屏幕后盖；2026-10-06 已同步后盖修正。
-先打印试装件，再按说明装配完整充电器和线材。
-[下载完整充电站打印包（2026-10-06）](hardware/enclosure/charging-station-v2/cuktech-desktop-station-v2-2026-10-06.zip)。
 
 局域网通信使用三个固定端口：TCP `8732` 提供状态和设备登记，UDP `8733` 用于 Desktop
 发现 Touch 及返回命令结果，UDP `8734` 用于 Desktop 心跳、协调和 Touch 控制命令。
@@ -402,12 +398,11 @@ YangCi 的渲染进程没有 Node.js 权限，硬件操作通过白名单 IPC �
 
 ```bash
 npm run typecheck
-node --test desktop/tests/*.test.cjs
 npm run sidecar:test
 npm run build
 ```
 
-修改 Codex / API 额度逻辑时再运行 `npm run usage:test`。Touch 固件单独构建：
+单独构建 Touch 固件。
 
 ```bash
 pio run --project-dir firmware -e viewe_uedx48480040e_wb_a

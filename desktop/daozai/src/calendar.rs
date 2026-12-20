@@ -93,7 +93,7 @@ pub struct Config {
     pub username: String,
     /// 发现到的日历集合地址；`None` 表示还没发现。
     pub href: Option<String>,
-    /// 服务器地址覆盖（只在录制/测试里用）。
+    /// 测试时可覆盖服务器地址。
     pub server: Option<String>,
 }
 
@@ -812,7 +812,7 @@ pub fn now_label() -> String {
     chrono::Local::now().format("%m-%d %H:%M").to_string()
 }
 
-/// 把 HTTP 状态码翻成人话（设置页和录制演示共用）。
+/// 为设置页提供易读的 HTTP 状态说明。
 pub fn human_error(provider: Provider, status: Option<u16>) -> String {
     match status {
         Some(code) => Failure::status(provider, code).message,
