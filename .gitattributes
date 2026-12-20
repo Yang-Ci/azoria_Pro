@@ -7,3 +7,4 @@
 *.icns binary
 *.bin binary
 *.stl binary
+*.step binary

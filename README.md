@@ -591,9 +591,16 @@ built-in profile.
 
 ### Touch enclosure and stands
 
-Print the [R4.5 front frame](hardware/azoria-touch-front-r4.5-tap.stl) and [R4.6 magnetic rear cover](hardware/azoria-touch-rear-r4.6-tap.stl) in millimetres at 100% scale. Tap the front frame for M2 screws and the rear PCB posts for M3 screws. Secure the 43 mm magnetic base before installing the PCB.
+| Part | 3D print | CAD solid |
+| --- | --- | --- |
+| 01 Front frame R4.5 | [STL](hardware/STL/01-Front-Frame-R4.5.stl) | [STEP](hardware/STEP/01-Front-Frame-R4.5.step) |
+| 02 Magnetic rear cover R4.6 | [STL](hardware/STL/02-Magnetic-Back-R4.6.stl) | [STEP](hardware/STEP/02-Magnetic-Back-R4.6.step) |
+| 03 Dock stand V3 (10° tilt) | [STL](hardware/STL/03-Dock-Stand-V3.stl) | [STEP](hardware/STEP/03-Dock-Stand-V3.step) |
+| 04 Frame stand V3 (15° tilt) | [STL](hardware/STL/04-Frame-Stand-V3.stl) | [STEP](hardware/STEP/04-Frame-Stand-V3.step) |
 
-The [V3 dock](hardware/azoria-touch-stand-dock-v3.stl) and [V3 frame stand](hardware/azoria-touch-stand-frame-v3.stl) are separate prints. Their fit with the 23.22 mm thick R4.6 assembly has yet to be verified.
+Pair the R4.5 front frame with the R4.6 magnetic rear cover. Print the enclosure STLs in millimetres at 100% scale. Tap the front frame for M2 screws and the rear PCB posts for M3 screws. Secure the 43 mm magnetic base before installing the PCB.
+
+The assembled enclosure is approximately 23.22 mm thick. Fit with the two V3 stands has yet to be verified.
 
 ## Display transport model
 

@@ -242,9 +242,16 @@ azoria-display-control/
 
 ### Touch 外壳与支架
 
-将 [R4.5 前框](hardware/azoria-touch-front-r4.5-tap.stl)与 [R4.6 磁座后盖](hardware/azoria-touch-rear-r4.6-tap.stl)配套打印，单位选毫米，比例设为 100%。前框攻 M2 螺纹，后盖的电路板支柱攻 M3 螺纹。先锁紧直径 43 mm 的磁座，再安装电路板。
+| 零件 | 3D 打印 | CAD 实体 |
+| --- | --- | --- |
+| 01 前框 R4.5 | [STL](hardware/STL/01-Front-Frame-R4.5.stl) | [STEP](hardware/STEP/01-Front-Frame-R4.5.step) |
+| 02 磁座后盖 R4.6 | [STL](hardware/STL/02-Magnetic-Back-R4.6.stl) | [STEP](hardware/STEP/02-Magnetic-Back-R4.6.step) |
+| 03 底座式支架 V3（后仰 10°） | [STL](hardware/STL/03-Dock-Stand-V3.stl) | [STEP](hardware/STEP/03-Dock-Stand-V3.step) |
+| 04 框式支架 V3（后仰 15°） | [STL](hardware/STL/04-Frame-Stand-V3.stl) | [STEP](hardware/STEP/04-Frame-Stand-V3.step) |
 
-两款支架可单独打印，分别为 [V3 底座式支架](hardware/azoria-touch-stand-dock-v3.stl)和 [V3 框式支架](hardware/azoria-touch-stand-frame-v3.stl)。R4.6 合壳后厚约 23.22 mm，两款支架与新版外壳的适配情况尚未实测。
+R4.5 前框与 R4.6 磁座后盖配套使用。STL 为攻丝装配版，打印时选毫米，比例设为 100%。前框攻 M2 螺纹，后盖的电路板支柱攻 M3 螺纹。先锁紧直径 43 mm 的磁座，再安装电路板。
+
+合壳后厚约 23.22 mm，两款 V3 支架与新版外壳的适配情况尚未实测。
 
 ## 快速开始
 
