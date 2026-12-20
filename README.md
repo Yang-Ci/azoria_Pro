@@ -217,13 +217,14 @@ The overview shows Home, Codex quota, and API balance from left to right. The AP
 
 | View | Features and gestures |
 | --- | --- |
-| Home | Time and connection status, display brightness, audio, mute, and input targets. Swipe down from the top to adjust the small screen's backlight. |
+| Home | Time and connection status, display brightness, audio, mute, and input targets. The selected input scrolls into view on first sync and after a switch. A manual swipe takes priority. Swipe down from the top to adjust the small screen's backlight. |
 | Codex / API | Tap **Codex / API** on Home and use the bottom tabs to switch views. Codex shows remaining quota and reset times. Tap the API balance to see the full amount. |
 | Music | Tap the **Music** wordmark to see artwork, track information, lyrics, progress, and playback controls. |
 | Immersive lyrics | Tap the current lyric to enter a large-text lyric view; tap the page to return to Music. |
 | Volume gesture | Swipe down from the top of either music view to adjust volume, synchronized with Home and Desktop. Swipe up or tap × to close and stay on the current page. Home's backlight panel also closes with a swipe up. |
 | Wallpaper | Open Wallpaper from Home or wait for the configured idle interval. Tap once to return. With a cached TF playlist, swipe left or right to switch items. Hold to browse thumbnails or pin the current wallpaper. Pinning keeps video playing. |
-| TF card | Hold **Wallpaper** on Home to browse manually saved island memories or open the pixel cat. The cat naps after 20 seconds, wakes when touched, and wears headphones during desktop music playback. It occasionally peeks over the bottom of TF wallpapers. Tap the cat to send it back, tap the wallpaper to return Home, or swipe and hold as usual. |
+| Album | Hold **Wallpaper** on Home and tap **动态相册**, or press and hold a playing wallpaper. Swipe or use the arrows to turn pages. Tap a thumbnail to play it. The pin button always shows the number of the currently playing wallpaper. |
+| TF card | Hold **Wallpaper** on Home to open the menu for the album, saved island memories, and pixel cat. Scroll vertically to read longer memories. The cat naps after 20 seconds, wakes when touched, and wears headphones during desktop music playback. It occasionally peeks over the bottom of TF wallpapers. Tap the cat to send it back, tap the wallpaper to return Home, or swipe and hold as usual. |
 
 BLE works independently for everyday controls, track information, and lyrics.
 **Artwork and wallpaper synchronization require Touch and Desktop on the same

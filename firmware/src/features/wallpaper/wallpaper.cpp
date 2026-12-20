@@ -986,12 +986,11 @@ void albumGesture(lv_event_t *event) {
   if (!contact_down) return;
   const int dx = point.x - press_point.x, dy = point.y - press_point.y;
   if (abs(dx) > 14 || abs(dy) > 14) contact_moved = true;
-  if (code == LV_EVENT_LONG_PRESSED && !contact_moved && hasOfflineLibrary()) {
+  if (code == LV_EVENT_LONG_PRESSED && !contact_moved) {
     long_handled = true;
-    if (AlbumView::show(view, -1)) {
-      contact_down = false;
-      lv_indev_wait_release(input);
-    }
+    contact_down = false;
+    lv_indev_wait_release(input);
+    AlbumView::show(view, -1);
   } else if (code == LV_EVENT_PRESS_LOST) {
     contact_down = false;
   } else if (code == LV_EVENT_RELEASED) {
@@ -1252,7 +1251,7 @@ void refresh() {
   }
   if (sync_in_progress.load()) return;
   if (AlbumView::visible()) {
-    if (shown_asset_revision != asset_revision.load()) resumeAlbumPlayback();
+    AlbumView::refresh();
     return;
   }
   if (contact_down) return;
@@ -1400,47 +1399,83 @@ void refresh() {
   }
 }
 
+bool albumChanged() {
+  return !sync_in_progress.load() && shown_asset_revision != asset_revision.load();
+}
+
+// While playback is paused the 480x480 buffer has room for four 240x240
+// previews. Reserve slot 2 for the shelf underneath the two picker images.
+static void readPreviewLocked(AlbumTile &tile, int index, int slot) {
+  tile.hash = albumHash(index);
+  tile.selected = tile.hash == installed_hash;
+  File file = storage->open(cachePath(tile.hash), "r");
+  if (file) file.setBufferSize(512);
+  uint16_t frames, delay, width;
+  if (!jpeg_decoder || !readHeader(file, frames, delay, width) || !readCompressedFrame(file)) return;
+  tile.animated = frames > 1;
+  if (!jpeg_decoder->openRAM(compressed, compressed_size, jpegWrite)) return;
+  const uint16_t side = width / 2;
+  auto *buffer = reinterpret_cast<uint16_t *>(pixels) + slot * (kWidth/2) * (kHeight/2);
+  JpegDecodeState state{buffer, side, false, 0};
+  jpeg_decoder->setPixelType(RGB565_LITTLE_ENDIAN);
+  jpeg_decoder->setUserPointer(&state);
+  const bool decoded = jpeg_decoder->getWidth() == width && jpeg_decoder->getHeight() == width &&
+                       jpeg_decoder->decode(0, 0, JPEG_SCALE_HALF);
+  jpeg_decoder->close();
+  if (!decoded) return;
+  tile.preview.header.cf = LV_IMG_CF_TRUE_COLOR;
+  tile.preview.header.w = tile.preview.header.h = side;
+  tile.preview.data = reinterpret_cast<uint8_t *>(buffer);
+  tile.preview.data_size = side * side * 2;
+}
+
+bool readAlbumCover(AlbumTile &cover, int &count, uint32_t &revision) {
+  if (is_active || !using_sd || !pixels || !storage_mutex || sync_in_progress.load() ||
+      revision == asset_revision.load() || xSemaphoreTake(storage_mutex, 0) != pdTRUE) return false;
+  if (sync_in_progress.load()) {
+    xSemaphoreGive(storage_mutex);
+    return false;
+  }
+  revision = asset_revision.load();
+  count = library_revision.isEmpty() ? 0 : albumCount();
+  cover = AlbumTile{};
+  if (count) {
+    readPreviewLocked(cover, playingIndex(count), 2);
+    clearSdStatusLed();
+  }
+  xSemaphoreGive(storage_mutex);
+  return true;
+}
+
 bool readAlbumPage(int page_number, AlbumPage &page) {
-  if (!using_sd || !pixels || !storage_mutex) return false;
+  if (!pixels || !storage_mutex) return false;
+  if (sync_in_progress.load()) {
+    // A long press should still respond during a download. The picker will
+    // load the newly committed library once the writer releases storage.
+    if (!is_active || AlbumView::visible()) return false;
+    page.syncing = true;
+    shown_asset_revision = UINT32_MAX;
+    setDirectPresentation(false);
+    lv_obj_add_flag(image, LV_OBJ_FLAG_HIDDEN);
+    return true;
+  }
   xSemaphoreTake(storage_mutex, portMAX_DELAY);
-  page.count = albumCount();
-  if (sync_in_progress.load() || !page.count || library_revision.isEmpty()) {
+  if (sync_in_progress.load()) {
     xSemaphoreGive(storage_mutex);
     return false;
   }
   closePlaybackFileLocked();
   setDirectPresentation(false);
   lv_obj_add_flag(image, LV_OBJ_FLAG_HIDDEN);
-  page.first = page_number < 0 ? (playingIndex(page.count) / 2) * 2 :
+  page.count = using_sd && !library_revision.isEmpty() ? albumCount() : 0;
+  page.current = playingIndex(page.count);
+  page.first = !page.count || page_number < 0 ? (page.current / 2) * 2 :
                constrain(page_number, 0, (page.count - 1) / 2) * 2;
   page.pinned = !pinned_hash.isEmpty();
-  // The full-screen pixel buffer is idle while the picker owns the display.
-  // Two quarter-resolution first frames fit without another PSRAM allocation.
-  for (int i = 0; i < 2 && page.first + i < page.count; ++i) {
-    AlbumTile &tile = page.tiles[i];
-    tile.hash = albumHash(page.first + i);
-    tile.selected = tile.hash == installed_hash;
-    File file = storage->open(cachePath(tile.hash), "r");
-    if (file) file.setBufferSize(512);
-    uint16_t frames, delay, width;
-    if (!readHeader(file, frames, delay, width) || !readCompressedFrame(file)) continue;
-    if (!jpeg_decoder->openRAM(compressed, compressed_size, jpegWrite)) continue;
-    const uint16_t side = width / 4;
-    auto *buffer = reinterpret_cast<uint16_t *>(pixels) + i * 120 * 120;
-    JpegDecodeState state{buffer, side, false, 0};
-    jpeg_decoder->setPixelType(RGB565_LITTLE_ENDIAN);
-    jpeg_decoder->setUserPointer(&state);
-    const bool decoded = jpeg_decoder->getWidth() == width && jpeg_decoder->getHeight() == width &&
-                         jpeg_decoder->decode(0, 0, JPEG_SCALE_QUARTER);
-    jpeg_decoder->close();
-    if (!decoded) continue;
-    tile.preview.header.cf = LV_IMG_CF_TRUE_COLOR;
-    tile.preview.header.w = tile.preview.header.h = side;
-    tile.preview.data = reinterpret_cast<uint8_t *>(buffer);
-    tile.preview.data_size = side * side * 2;
-  }
+  for (int i = 0; i < 2 && page.first + i < page.count; ++i)
+    readPreviewLocked(page.tiles[i], page.first + i, i);
   shown_asset_revision = asset_revision.load();
-  clearSdStatusLed();
+  if (using_sd) clearSdStatusLed();
   xSemaphoreGive(storage_mutex);
   return true;
 }
@@ -1450,23 +1485,29 @@ void resumeAlbumPlayback() {
   shown_asset_revision = UINT32_MAX;
 }
 
-void chooseAlbumTile(const String &hash) {
+bool chooseAlbumTile(const String &hash) {
+  if (sync_in_progress.load()) return false;
   xSemaphoreTake(storage_mutex, portMAX_DELAY);
-  const bool chosen = !sync_in_progress.load() && manualSelectLocked(hash);
+  const bool chosen = !sync_in_progress.load() && shown_asset_revision == asset_revision.load() &&
+                      manualSelectLocked(hash);
   xSemaphoreGive(storage_mutex);
   if (chosen) {
     Serial.printf("WALLPAPER_ALBUM,chosen=%s\n", hash.c_str());
     resumeAlbumPlayback();
   }
+  return chosen;
 }
 
-void toggleAlbumPin() {
+bool toggleAlbumPin() {
+  if (sync_in_progress.load()) return false;
   xSemaphoreTake(storage_mutex, portMAX_DELAY);
-  const bool ok = !sync_in_progress.load() && !installed_hash.isEmpty() &&
+  const bool ok = !sync_in_progress.load() && shown_asset_revision == asset_revision.load() &&
+      !installed_hash.isEmpty() &&
       pinLocked(pinned_hash.isEmpty() ? installed_hash : String());
   if (ok) Serial.printf("WALLPAPER_ALBUM,pinned=%d,hash=%s\n", !pinned_hash.isEmpty(), installed_hash.c_str());
   xSemaphoreGive(storage_mutex);
   if (ok) resumeAlbumPlayback();
+  return ok;
 }
 
 bool hasOfflineLibrary() {

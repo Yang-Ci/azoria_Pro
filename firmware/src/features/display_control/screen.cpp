@@ -69,6 +69,8 @@ const char *input_notice = nullptr;
 uint32_t input_notice_at = 0;
 constexpr uint32_t kInputNoticeMs = 2600;
 int16_t pending_input = -1;
+bool reveal_input_due = false;
+bool revealing_input = false;
 int16_t pressed_input = -1;
 lv_point_t input_press_point{};
 uint32_t input_click_block_until = 0;
@@ -147,8 +149,9 @@ constexpr uint32_t kPostInteractionRedrawDelayMs = 2000;
 constexpr uint32_t kLightAccent = 0xE8C58A;
 constexpr uint32_t kSoundAccent = 0xA9D2FF;
 constexpr const char *kInputLabels[] = {
-    "DP", "HDMI 1", "HDMI 2", "USB-C", "PANEL",
+    "DP", "HDMI 1", "HDMI 2", "USB-C", "内屏",
 };
+constexpr int kInternalInput = 4;
 constexpr int kInputButtonWidth = 108;
 constexpr int kInputButtonHeight = 98;
 constexpr int kInputStride = 116;
@@ -554,8 +557,7 @@ void updateInputButtons(bool pending = false) {
                                          lv_obj_get_child_cnt(input_buttons[index]) - 1);
     if (caption) {
       lv_obj_set_style_text_color(
-          caption, color(selected ? 0x000000 : 0xEBF4FF), 0);
-      lv_obj_set_style_text_opa(caption, LV_OPA_50, 0);
+          caption, color(selected ? 0x1B2C38 : missing ? 0x9CA4AE : 0xD1DBE5), 0);
     }
     lv_obj_t *icon = input_icons[index];
     if (!icon) continue;
@@ -700,6 +702,7 @@ void inputClicked(lv_event_t *event) {
     return;
   }
   pending_input = static_cast<int16_t>(index);
+  reveal_input_due = true;  // A failed switch may leave the old source off-screen.
   updateInputButtons(true);
   setFooter(pendingInputMessage());
   lv_obj_set_style_text_color(footer_text, color(0xFFC166), 0);
@@ -726,8 +729,25 @@ void inputGesture(lv_event_t *) {
 }
 
 void inputStripScrolled(lv_event_t *) {
+  if (revealing_input) return;
+  reveal_input_due = false;  // A manual swipe takes priority over a queued reveal.
   input_click_block_until = millis() + kInputClickBlockMs;
   pressed_input = -1;
+}
+
+void revealCurrentInput() {
+  if (!desktop_online || !input_targets.selectableAsCurrent(active_input) ||
+      lv_obj_is_scrolling(input_strip) || lv_anim_get(input_strip, nullptr)) return;
+  // Only the two end buttons can be hidden on either snapped page.
+  int destination;
+  if (active_input == kInputOrder[0]) destination = 0;
+  else if (active_input == kInputOrder[kInputCount - 1]) destination = kPanelPageScrollX;
+  else return;
+  if (lv_obj_get_scroll_x(input_strip) == destination) return;
+  // LVGL sends scroll events even for an immediate jump. Keep the next tap live.
+  revealing_input = true;
+  lv_obj_scroll_to_x(input_strip, destination, LV_ANIM_OFF);
+  revealing_input = false;
 }
 
 void showBacklightPanel() {
@@ -1583,6 +1603,30 @@ InputGlyph inputGlyph(char kind) {
   }
 }
 
+void drawLaptop(lv_event_t *event) {
+  auto *icon = lv_event_get_target(event);
+  auto *ctx = lv_event_get_draw_ctx(event);
+  lv_area_t base;
+  lv_obj_get_coords(icon, &base);
+  lv_area_t display = base;
+  display.x1 += 4;
+  display.x2 -= 4;
+  display.y2 -= 5;
+  lv_draw_rect_dsc_t rect;
+  lv_draw_rect_dsc_init(&rect);
+  rect.bg_opa = LV_OPA_TRANSP;
+  rect.border_color = lv_obj_get_style_img_recolor(icon, 0);
+  rect.border_width = 3;
+  rect.radius = 4;
+  lv_draw_rect(ctx, &rect, &display);
+  base.y1 = base.y2 - 3;
+  rect.bg_color = rect.border_color;
+  rect.bg_opa = LV_OPA_COVER;
+  rect.border_width = 0;
+  rect.radius = 2;
+  lv_draw_rect(ctx, &rect, &base);
+}
+
 lv_obj_t *createInputButton(lv_obj_t *parent, int index, int slot) {
   lv_obj_t *button = lv_btn_create(parent);
   lv_obj_set_pos(button, slot * kInputStride, 0);
@@ -1612,14 +1656,20 @@ lv_obj_t *createInputButton(lv_obj_t *parent, int index, int slot) {
   lv_obj_add_event_cb(button, inputGesture, LV_EVENT_GESTURE, nullptr);
   lv_obj_add_event_cb(button, screenGesture, LV_EVENT_GESTURE, nullptr);
 
-  const InputGlyph glyph = inputGlyph(kDefaultInputIcons[index]);
-  input_icons[index] = createUiImage(button, glyph.image, glyph.x, glyph.y,
-                                     color(selected ? 0x050505 : 0xEBF4FF));
-  lv_obj_t *caption =
-      label(button, kInputLabels[index], 0, 65, &lv_font_montserrat_14);
-  lv_obj_set_style_text_color(caption, color(selected ? 0x000000 : 0xEBF4FF),
-                              0);
-  lv_obj_set_style_text_opa(caption, LV_OPA_50, 0);
+  if (index == kInternalInput) {
+    auto *icon = input_icons[index] = lv_obj_create(button);
+    lv_obj_remove_style_all(icon);
+    lv_obj_set_pos(icon, 33, 24);
+    lv_obj_set_size(icon, 42, 29);
+    lv_obj_clear_flag(icon, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_event_cb(icon, drawLaptop, LV_EVENT_DRAW_MAIN, nullptr);
+  } else {
+    const InputGlyph glyph = inputGlyph(kDefaultInputIcons[index]);
+    input_icons[index] = createUiImage(button, glyph.image, glyph.x, glyph.y,
+                                       color(selected ? 0x050505 : 0xEBF4FF));
+  }
+  lv_obj_t *caption = label(button, kInputLabels[index], 0, index == kInternalInput ? 63 : 65,
+                            index == kInternalInput ? &azoria_font_zh_16 : &lv_font_montserrat_14);
   lv_obj_set_width(caption, kInputButtonWidth);
   lv_obj_set_style_text_align(caption, LV_TEXT_ALIGN_CENTER, 0);
   return button;
@@ -1682,6 +1732,9 @@ void openHomeWallpaper() {
 void showScreen() {
   Navigation::reset();
   Navigation::depth = 0;
+  shown_revision = UINT32_MAX;
+  desktop_online = false;
+  reveal_input_due = false;
   navigation_press_target = nullptr;
   navigation_tap_pending = false;
   lv_obj_clean(lv_scr_act());
@@ -1920,6 +1973,7 @@ void refresh() {
   bool input_needs_reconcile =
       !state.input_pending && reported_input >= 0 &&
       active_input != static_cast<uint16_t>(reported_input);
+  const bool can_reveal_input = !state.input_pending && !Navigation::down;
   bool enabled_needs_reconcile = controls_enabled != state.ready;
   const bool notice_expired = input_notice && millis() - input_notice_at >= kInputNoticeMs;
   if (notice_expired) input_notice = nullptr;
@@ -1934,11 +1988,12 @@ void refresh() {
   if (!notice_expired && !update_artwork && state.revision == shown_revision &&
       !brightness_needs_reconcile && !volume_needs_reconcile &&
       !mute_needs_reconcile &&
-      !input_needs_reconcile &&
+      !input_needs_reconcile && !(reveal_input_due && can_reveal_input) &&
       !enabled_needs_reconcile) {
     return;
   }
   shown_revision = state.revision;
+  const bool was_selected = desktop_online && input_targets.selectableAsCurrent(active_input);
   const bool online_changed = desktop_online != state.online;
   desktop_online = state.online;
   const bool targets_changed = input_targets.update(state.input_targets);
@@ -1971,7 +2026,7 @@ void refresh() {
     const char *notice = inputNotice(state.input_rejection);
     if (notice && !input_notice) showInputNotice(notice);
   }
-  for (int index = 0; index < 4; ++index) {
+  for (int index = 0; index < kInternalInput; ++index) {
     const InputGlyph glyph = inputGlyph(state.input_icons[index]);
     if (lv_img_get_src(input_icons[index]) != glyph.image) {
       lv_img_set_src(input_icons[index], glyph.image);
@@ -1979,6 +2034,15 @@ void refresh() {
     }
   }
   if (targets_changed || online_changed || input_needs_reconcile || pending_cleared) updateInputButtons(state.input_pending);
+  // Follow changes in the confirmed selection only. An ACK uses the request's
+  // existing flag so swiping while waiting for it does not move the row back.
+  if (!state.input_pending && !pending_cleared && reported_input >= 0 &&
+      (input_needs_reconcile || !was_selected) && desktop_online &&
+      input_targets.selectableAsCurrent(active_input)) reveal_input_due = true;
+  if (reveal_input_due && can_reveal_input) {
+    reveal_input_due = false;
+    revealCurrentInput();
+  }
 
   if (update_artwork) {
     artwork_clear_due = 0;

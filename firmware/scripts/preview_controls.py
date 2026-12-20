@@ -274,13 +274,56 @@ int main() {
   strcpy(fixture.music_lyric_next, "把今天唱成一首歌");
   fixture.music_artwork_accent = 0x80BFEA;
   using namespace DisplayControl;
+  // A notebook with no external displays starts with the active panel in view.
+  strcpy(fixture.input, "internal"); fixture.input_targets.update("00001");
   showScreen(); refresh(); advance(550);
+  assert(lv_obj_get_scroll_x(input_strip) == kPanelPageScrollX);
+  assertBounds(input_buttons[kInternalInput]); assertLabel("内屏");
+  assert(lv_obj_get_style_bg_color(input_buttons[kInternalInput], 0).full == lv_color_hex(0xE1F4FF).full);
+  capture("touch-input-panel.ppm");
   // Playback samples must not invalidate stationary home controls.
   flushed_pixels = 0;
   for (int i = 0; i < 4; ++i) {
     ++fixture.revision; fixture.music_position_ms += 25; refresh(); advance(40);
   }
   assert(flushed_pixels == 0);
+  pointerAt(65,410,true); pointerAt(65,410,false);
+  assertLabel("该通道暂时没有设备"); assert(input_requests.empty());
+  advance(kInputNoticeMs); refresh();
+  // Manual browsing survives heartbeats and detection on an unrelated port.
+  pointerAt(80,410,true); pointerAt(210,410,true); pointerAt(360,410,true);
+  pointerAt(360,410,false); advance(600);
+  fixture.input_targets.update("01001");
+  for (int i = 0; i < 3; ++i) {
+    ++fixture.revision; refresh(); advance(40);
+    assert(lv_obj_get_scroll_x(input_strip) == 0);
+  }
+  // A change under a finger waits for release, even with no further heartbeat.
+  strcpy(fixture.input, "hdmi1"); ++fixture.revision; refresh();
+  pointerAt(65,410,true);
+  strcpy(fixture.input, "internal"); ++fixture.revision; refresh();
+  assert(lv_obj_get_scroll_x(input_strip) == 0);
+  pointerAt(65,410,false); refresh(); advance(60);
+  assert(lv_obj_get_scroll_x(input_strip) == kPanelPageScrollX && input_requests.empty());
+  assertLabel("该通道暂时没有设备");
+  advance(kInputNoticeMs); refresh();
+  // A selection update mid-drag must not fight the finger or the snap animation.
+  strcpy(fixture.input, "hdmi1"); ++fixture.revision; refresh();
+  assert(lv_obj_get_scroll_x(input_strip) == kPanelPageScrollX);
+  pointerAt(80,410,true); pointerAt(150,410,true);
+  const int drag_offset = lv_obj_get_scroll_x(input_strip);
+  assert(drag_offset < kPanelPageScrollX && drag_offset > 0);
+  strcpy(fixture.input, "internal"); ++fixture.revision; refresh();
+  assert(lv_obj_get_scroll_x(input_strip) == drag_offset);
+  pointerAt(360,410,true); pointerAt(360,410,false); refresh(); advance(600); refresh();
+  assert(lv_obj_get_scroll_x(input_strip) == 0 && input_requests.empty());
+  // Only a confirmed panel is followed with a modern desktop target map.
+  fixture.input_targets.update("0100?"); ++fixture.revision; refresh();
+  assert(lv_obj_get_scroll_x(input_strip) == 0);
+  fixture.input_targets.update("01001"); ++fixture.revision; refresh();
+  assert(lv_obj_get_scroll_x(input_strip) == kPanelPageScrollX);
+  strcpy(fixture.input, "usbc"); fixture.input_targets.update(""); ++fixture.revision; refresh(); advance(550);
+  assert(lv_obj_get_scroll_x(input_strip) == 0);
   // A remote update eases from the visible level. A drag takes over immediately.
   fixture.brightness = 15; ++fixture.revision; refresh();
   assert(lit_segments == 29 && lv_slider_get_value(brightness_slider) == 15);
@@ -541,10 +584,21 @@ int main() {
   pointerAt(405,410,true); pointerAt(405,410,false);
   assert(input_requests.back() == "internal" && input_requests.size() == inputs_before + 1);
   fixture.input_pending = false; ++fixture.revision; refresh();
+  // Switching failed. The last acknowledged USB-C input should be back in view.
+  assert(lv_obj_get_scroll_x(input_strip) == 0 && active_input == 3);
+  pointerAt(360,410,true); pointerAt(244,410,true); pointerAt(122,410,true);
+  pointerAt(122,410,false); advance(600);
+  assert(lv_obj_get_scroll_x(input_strip) == kPanelPageScrollX);
+  pointerAt(405,410,true); pointerAt(405,410,false);
+  assert(input_requests.size() == inputs_before + 2 && fixture.input_pending);
+  // A swipe while waiting for confirmation wins over the delayed ACK.
   inputs_before = input_requests.size();
   pointerAt(80,410,true); pointerAt(210,410,true); pointerAt(360,410,true);
   pointerAt(360,410,false); advance(600);
+  strcpy(fixture.input,"internal"); fixture.input_pending = false; ++fixture.revision; refresh(); advance(100);
+  assert(active_input == kInternalInput);
   assert(lv_obj_get_scroll_x(input_strip) == 0 && input_requests.size() == inputs_before);
+  strcpy(fixture.input,"usbc");
   strcpy(fixture.message,"DDC connected");++fixture.revision;refresh();
   fixture.power_supported=true;fixture.external_screen_count=2;fixture.battery_percent=100;
   fixture.power_data_available=true;fixture.bluetooth_available=true;fixture.bluetooth_count=3;
@@ -830,7 +884,7 @@ int main() {
   assert(!power_rows);
   printf("Power scroll matched %u fallback frames. Cache skipped %u pixels, reused %u pattern pixels.\n", checked_reuse_frames - before_fallback, skipped_pixels, pattern_pixels);
   printf("Incremental scroll frames matched full LVGL snapshots: %u\n", checked_reuse_frames);
-  puts("Motion checks passed: idle redraws, brightness retargeting and drag takeover, input snapping, switch reversal, panel interruption, lyric redraw budget and layout changes.");
+  puts("Motion checks passed: idle redraws, brightness retargeting and drag takeover, active input reveal, manual swipe priority, input snapping, switch reversal, panel interruption, lyric redraw budget and layout changes.");
   puts("Actual LVGL controls preview passed: immediate input selection, rapid retargeting, duplicate suppression, failure rollback, swipe cancellation, Chinese power states, unchanged-page redraw suppression, enlarged return target, scrolling, Bluetooth devices, navigation, backlight, volume and final commits.");
 }
 ''', encoding="utf-8")
