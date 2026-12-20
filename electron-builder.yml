@@ -18,6 +18,8 @@ asarUnpack:
 extraResources:
   - from: desktop/assets/icon.png
     to: assets/icon.png
+  - from: desktop/tools/touch_update.py
+    to: tools/touch_update.py
 linux:
   extraResources:
     - from: sidecar/target/release/azoria-ddc-sidecar

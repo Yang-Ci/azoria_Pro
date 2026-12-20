@@ -99,8 +99,8 @@ const api: DesktopApi = {
       ipcRenderer.invoke("device:configure-wifi", { path, ssid, password, serialNumber }),
     prepareBle: (path: string) => ipcRenderer.invoke("device:prepare-ble", path),
     selectFirmware: () => ipcRenderer.invoke("device:select-firmware"),
-    flash: (path: string, firmwarePath: string, expectedSha256: string) =>
-      ipcRenderer.invoke("device:flash", { path, firmwarePath, expectedSha256 }),
+    flash: (path: string, firmwarePath: string, expectedSha256: string, serialNumber?: string) =>
+      ipcRenderer.invoke("device:flash", { path, firmwarePath, expectedSha256, serialNumber }),
   },
   wallpaper: {
     info: () => ipcRenderer.invoke("wallpaper:info"),

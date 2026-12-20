@@ -169,11 +169,11 @@ export class SharedDisplayManager {
   }
 
   // Unknown ports are omitted from the Touch's accumulated map ('-' on the wire).
-  touchInputIcons(): string {
+  touchInputIcons(targets = this.monitor.controlState().targets): string {
     const icons = ["-", "-", "-", "-"]
     const os = hostIcons[process.platform]
     const shared = this.snapshot()
-    for (const target of this.monitor.controlState().targets) {
+    for (const target of targets) {
       const index = inputs.indexOf(target.input)
       if (index < 0 || !target.displayId) continue
       const mapping = shared.enabled && shared.displays.find(item => item.displayId === target.displayId)

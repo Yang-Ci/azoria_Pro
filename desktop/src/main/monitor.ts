@@ -8,6 +8,7 @@ import type {
   ControlRequest,
   ControlTarget,
   InputSource,
+  InputUnavailableReason,
   MonitorDisplaySummary,
   MonitorControlState,
   MonitorInputTarget,
@@ -19,6 +20,7 @@ import type {
   MonitorSystem,
   MonitorTransport,
 } from "../shared/contracts"
+import { inputFailure } from "../shared/input-targets"
 import type { LocalLogger } from "./logger"
 
 const run = promisify(execFile)
@@ -27,6 +29,12 @@ const inputSources: InputSource[] = ["dp1", "hdmi1", "hdmi2", "usbc"]
 const transportIds: MonitorTransport[] = ["usb-hid-ddc", "video-ddc", "internal-panel"]
 export type ControlSource = "desktop-ui" | "touch" | "desktop-peer" | "internal"
 export interface DisplayPowerTarget { id: string; index: number; name: string; originalValue: number; offValue: number }
+
+// A stale index can point at a different monitor immediately after unplugging.
+function displayIdentity(id: string) {
+  return process.platform === "linux" || (process.platform === "win32" &&
+    (id.startsWith("winapi:") || id.startsWith("internal-panel:"))) ? { display_id: id } : {}
+}
 
 interface MonitorProfile {
   id: string
@@ -158,6 +166,7 @@ export class MonitorController {
   private lastStatus: MonitorStatus = { ...initialStatus }
   private statusReady = false
   private backgroundTimer?: NodeJS.Timeout
+  private topologyTimer?: NodeJS.Timeout
   private readonly trustedControls = new Set<ControlName>()
   private transportFailures = 0
   private lastKnownTransport?: MonitorTransport
@@ -202,10 +211,10 @@ export class MonitorController {
     if (cached && Date.now() < cached.expiresAt) return cached.ready
     const ready = (async () => {
       const controller = cached ? await cached.ready : new MonitorController(displayId, this.bundledProfiles, this.userProfiles, this.sidecarBinary, this.logger, true)
-      // Linux hardware requests validate stable IDs directly, so reuse the
+      // Hardware requests with stable IDs can safely reuse the
       // main controller's discovered topology instead of probing all buses
       // again for each linked screen (including the first drag after idle).
-      if (process.platform === "linux" && this.displays.some(display => display.id === displayId) && this.profiles.length) {
+      if (displayIdentity(displayId).display_id && this.displays.some(display => display.id === displayId) && this.profiles.length) {
         controller.profiles = this.profiles
         controller.profileSources = new Map(this.profileSources)
         await controller.detect(true, this.displays)
@@ -249,7 +258,9 @@ export class MonitorController {
   }
 
   setExternalPowerOff(off: boolean): void {
+    const restored = this.externalPowerOff && !off
     this.externalPowerOff = off
+    if (restored && this.backgroundTimer) this.scheduleDisplayRefresh()
   }
 
   displayPowerTargets(): Promise<DisplayPowerTarget[]> {
@@ -260,7 +271,7 @@ export class MonitorController {
         if (display.transport === "internal-panel") continue
         try {
           const info = await this.sidecarValue({ operation: "power_info", display: display.index,
-            ...(process.platform === "linux" ? { display_id: display.id } : {}) })
+            ...displayIdentity(display.id) })
           if (info.supported !== true || !Array.isArray(info.values) || !info.values.includes(1) ||
               ![1, 2, 3, 4].includes(Number(info.current))) continue
           // D6=5 cuts power to the DDC receiver on some monitors and cannot be software-woken.
@@ -274,7 +285,7 @@ export class MonitorController {
 
   async setDisplayPower(target: DisplayPowerTarget, value: number): Promise<void> {
     await this.sidecarValue({ operation: "set", transport: "native-ddc", display: target.index,
-      ...(process.platform === "linux" ? { display_id: target.id } : {}), vcp: 0xd6, value })
+      ...displayIdentity(target.id), vcp: 0xd6, value })
   }
 
   async initialize(): Promise<void> {
@@ -295,10 +306,9 @@ export class MonitorController {
     this.profiles = [...unique.values()]
     const cachedDisplays = await this.readDisplayCache()
     await this.detect(true, cachedDisplays, false)
-    let usedCache = cachedDisplays !== undefined && this.available.size > 0
+    const usedCache = cachedDisplays !== undefined && this.available.size > 0
     if (cachedDisplays && !usedCache) {
       await this.detect(true, undefined, false)
-      if (this.selectFallbackDisplay()) await this.detect(true, this.displays, false)
     }
     if (!this.targetedBrightnessOnly) {
       const refresh = this.enqueue(async () => {
@@ -342,6 +352,8 @@ export class MonitorController {
           ...(isInput(display.connectionType) ? { connectionType: display.connectionType } : {}),
         } satisfies MonitorDisplaySummary]
       })
+      // Old Windows caches could contain both the raw WinAPI alias and its WMI panel.
+      if (process.platform === "win32" && displays.some(d => d.driver === "winapi" && !d.id.startsWith("winapi:"))) return
       return displays.length ? displays : undefined
     } catch { return undefined }
   }
@@ -353,23 +365,38 @@ export class MonitorController {
   private async refreshDisplayTopology(): Promise<void> {
     const displays = await this.enumerateDisplays()
     await this.saveDisplayCacheFor(displays)
-    if (JSON.stringify(displays) === JSON.stringify(this.displays)) {
-      await this.refreshInputDetection(true)
-      return
-    }
-    this.brightnessControllers.clear()
-    this.displays = displays
-    if (this.selectFallbackDisplay()) await this.detect(true, displays, false)
+    if (this.reconcileDisplays(displays)) await this.detect(true, displays, false)
     await this.refreshInputDetection(true)
   }
 
-  private selectFallbackDisplay(): boolean {
-    if (this.activeDisplay()) return false
+  private reconcileDisplays(displays: MonitorDisplaySummary[], replaced = false): boolean {
+    const before = this.activeDisplay()
+    const hadInventory = this.displays.length > 0
+    const changed = replaced || JSON.stringify(displays) !== JSON.stringify(this.displays)
+    this.displays = displays
+    if (changed) {
+      if (hadInventory || replaced) this.brightnessControllers.clear()
+      for (const [id, info] of this.inputDetection) {
+        const display = displays.find(display => display.id === id)
+        if (replaced || !display || info.signature !== this.inputSignature(display)) this.inputDetection.delete(id)
+      }
+      for (const id of this.displayControlCache.keys()) {
+        if (replaced || !displays.some(display => display.id === id)) this.displayControlCache.delete(id)
+      }
+    }
+    const current = this.activeDisplay()
+    if (current) {
+      this.display = current.id
+      if (!replaced && (!before || (before.id === current.id && this.displayControlSignature(before) === this.displayControlSignature(current)))) return false
+      this.resetActiveDisplayState()
+      return true
+    }
+    if (this.targetedBrightnessOnly) return false
     const next = this.displays.find(display => display.id === this.externalDisplayId) ||
       this.displays.find(display => display.transport !== "internal-panel") || this.displays[0]
-    if (!next) return false
-    this.activateDisplay(next, false)
-    return true
+    if (next) this.activateDisplay(next, false)
+    else if (before) this.resetActiveDisplayState()
+    return Boolean(next || before)
   }
 
   private async saveDisplayCacheFor(displays: MonitorDisplaySummary[]): Promise<void> {
@@ -415,14 +442,13 @@ export class MonitorController {
     this.backgroundAbort?.abort()
     this.pendingControls++
     return this.enqueue(async () => {
-      this.displays = await this.enumerateDisplays()
+      const activeChanged = this.reconcileDisplays(await this.enumerateDisplays())
       const selected = this.findDisplay(displayId)
-      if (!selected) throw new Error("显示器不存在")
-      if (this.display !== selected.id) {
-        this.activateDisplay(selected, false)
-        await this.detect(true, this.displays)
-      }
+      const switching = selected && this.display !== selected.id
+      if (switching) this.activateDisplay(selected, false)
+      if (switching || activeChanged || !this.profile) await this.detect(true, this.displays, false)
       await this.refreshInputDetection()
+      if (!selected) throw new Error("显示器不存在")
       const detected = this.inputDetection.get(selected.id)
       if (detected?.current) {
         this.lastStatus.input = detected.current
@@ -456,7 +482,7 @@ export class MonitorController {
       this.inputProbeAbort = abort
       try {
         const result = await this.sidecarValue({ operation: "get", transport: "native-ddc", display: display.index,
-          ...(process.platform === "linux" ? { display_id: display.id } : {}), vcp: 0x60 }, abort.signal)
+          ...displayIdentity(display.id), vcp: 0x60 }, abort.signal)
         return profile?.ddc?.inputReadValues[String(result.current)] || null
       } catch { return null }
       finally { if (this.inputProbeAbort === abort) this.inputProbeAbort = undefined }
@@ -477,7 +503,8 @@ export class MonitorController {
       const signature = this.inputSignature(display)
       const cached = this.inputDetection.get(display.id)
       if (cached?.signature === signature && Date.now() - cached.at < 60000) continue
-      const profile = this.profiles.find(candidate => !candidate.fallback && candidate.match?.displayNamePattern &&
+      const profile = (display.id === this.activeDisplayId() ? this.profile : undefined) ||
+        this.profiles.find(candidate => !candidate.fallback && candidate.match?.displayNamePattern &&
         new RegExp(candidate.match.displayNamePattern, "i").test(display.name)) ||
         this.profiles.find(candidate => candidate.fallback)
       let supported: InputSource[] | null = null
@@ -487,15 +514,16 @@ export class MonitorController {
       if (abort) this.inputProbeAbort = abort
       try {
         const info = await this.sidecarValue({ operation: "input_info", display: display.index,
-          ...(process.platform === "linux" ? { display_id: display.id } : {}) }, abort?.signal)
+          ...displayIdentity(display.id) }, abort?.signal)
         if (info.supported === false) { supported = []; selectOnly = true }
         if (info.supported === true && Array.isArray(info.values) && info.values.length) {
           supported = [...new Set(info.values.flatMap(raw => {
             const input = profile?.ddc?.inputReadValues[String(raw)]
             return input ? [input] : []
           }))]
-          // Profiles with vendor-specific writes need their own mappings.
-          if (profile?.ddc?.inputWriteFeature === "input-alt") supported = null
+          // Unknown encodings and vendor-specific writes are not evidence
+          // that all the other sockets are absent.
+          if (!supported.length || profile?.ddc?.inputWriteFeature === "input-alt") supported = null
         }
         if (info.supported !== false && typeof info.current === "number") {
           current = profile?.ddc?.inputReadValues[String(info.current)]
@@ -522,16 +550,23 @@ export class MonitorController {
   private resolveInputTarget(input: ControlTarget): MonitorInputTarget {
     const target = (display: MonitorDisplaySummary, action: MonitorInputTarget["action"]): MonitorInputTarget =>
       ({ input, displayId: display.id, displayName: display.name, action })
+    const unavailable = (reason: InputUnavailableReason): MonitorInputTarget =>
+      ({ input, displayId: null, displayName: null, action: "unavailable", reason })
     if (input === "internal") {
       const panel = this.displays.find(display => display.transport === "internal-panel")
-      return panel ? target(panel, "select-display") : { input, displayId: null, displayName: null, action: "unavailable" }
+      return panel ? target(panel, "select-display") : unavailable("no-device")
     }
+    if (this.externalPowerOff) return unavailable("asleep")
     const external = this.displays.filter(display => display.transport !== "internal-panel")
+    // A USB-only monitor can remain controllable after its video path disappears.
+    if (!external.length && this.candidates().includes("usb-hid-ddc")) {
+      return { input, displayId: this.activeDisplayId(), displayName: this.displayName, action: "switch-input" }
+    }
     const connected = external.filter(display => this.inputDetection.get(display.id)?.current === input)
     if (connected.length === 1) return target(connected[0]!, "select-display")
     if (connected.length > 1) {
       const selected = connected.find(display => display.id === this.activeDisplayId())
-      return selected ? target(selected, "select-display") : { input, displayId: null, displayName: null, action: "unavailable" }
+      return selected ? target(selected, "select-display") : unavailable("ambiguous")
     }
     const switchable = external.filter(display => {
       const info = this.inputDetection.get(display.id)
@@ -541,7 +576,7 @@ export class MonitorController {
       switchable.find(display => display.id === this.externalDisplayId)
     if (selected) return target(selected, "switch-input")
     if (switchable.length === 1) return target(switchable[0]!, "switch-input")
-    return { input, displayId: null, displayName: null, action: "unavailable" }
+    return unavailable(switchable.length ? "ambiguous" : "no-device")
   }
 
   isDirectDisplayTarget(target: MonitorInputTarget): boolean {
@@ -552,7 +587,7 @@ export class MonitorController {
 
   controlState(): MonitorControlState {
     if (this.pendingControls && this.publishedControlState) return structuredClone(this.publishedControlState)
-    const state = { status: this.snapshot(), connection: this.connectionSnapshot(),
+    const state = { ready: this.hasStatus(), status: this.snapshot(), connection: this.connectionSnapshot(), displays: this.displays,
       targets: [...inputSources, "internal" as const].map(input => this.resolveInputTarget(input)) }
     this.publishedControlState = state
     return structuredClone(state)
@@ -698,18 +733,8 @@ export class MonitorController {
     const signature = await this.readTopologySignature()
     if (signature && signature === this.topologySignature && this.displays.length) return
     const changed = signature !== undefined && signature !== this.topologySignature
-    this.displays = await this.enumerateDisplays()
-    if (changed) {
-      this.displayControlCache.clear()
-      this.inputDetection.clear()
-      this.resetActiveDisplayState()
-    }
-    // Capability discovery is only required for new/replaced outputs. Expiry
-    // of an unchanged monitor's capability cache must not block a shortcut.
-    for (const [id, info] of this.inputDetection) {
-      const display = this.displays.find(display => display.id === id)
-      if (!display || info.signature !== this.inputSignature(display)) this.inputDetection.delete(id)
-    }
+    const displays = await this.enumerateDisplays()
+    if (this.reconcileDisplays(displays, changed)) await this.detect(true, displays, false)
   }
 
   private inputSignature(display: MonitorDisplaySummary): string {
@@ -717,16 +742,16 @@ export class MonitorController {
   }
 
   private get(transport: "native-ddc" | "lg-hid-ddc" | "internal-panel", vcp: number): Promise<Record<string, unknown>> {
-    return this.sidecarValue({ operation: "get", transport, display: this.displayIndex(), ...(process.platform === "linux" ? { display_id: this.activeDisplayId() } : {}), vcp })
+    return this.sidecarValue({ operation: "get", transport, display: this.displayIndex(), ...displayIdentity(this.activeDisplayId()), vcp })
   }
 
   private set(transport: "native-ddc" | "lg-hid-ddc" | "internal-panel", vcp: number, value: number): Promise<Record<string, unknown>> {
-    return this.sidecarValue({ operation: "set", transport, display: this.displayIndex(), ...(process.platform === "linux" ? { display_id: this.activeDisplayId() } : {}), vcp, value })
+    return this.sidecarValue({ operation: "set", transport, display: this.displayIndex(), ...displayIdentity(this.activeDisplayId()), vcp, value })
   }
 
   private async detectDisplayName(): Promise<string> {
     try {
-      this.displays = await this.enumerateDisplays()
+      this.reconcileDisplays(await this.enumerateDisplays())
       if (process.platform === "darwin") {
         const payload = JSON.parse(await this.command("system_profiler", ["SPDisplaysDataType", "-json"], 8000))
         const name = collectDisplayNames(payload)[this.displayIndex() - 1]
@@ -1015,17 +1040,18 @@ export class MonitorController {
       const current = Number(result.current)
       if (control === "brightness" || control === "volume") return percentage(current)
       if (control === "mute") return current === 1
-      const raw = String(current)
-      return this.profile?.ddc?.inputReadValues[raw] ||
-        (isInput(this.lastStatus.input) ? this.lastStatus.input : this.lastExternalInput)
+      const input = this.profile?.ddc?.inputReadValues[String(current)]
+      if (!input) throw new Error("显示器返回了未知输入源")
+      return input
     }
     if (transport === "usb-hid-ddc" && this.profile?.usbHid) {
       const result = await this.get("lg-hid-ddc", this.profile.usbHid.vcp[control])
       const current = Number(result.current)
       if (control === "brightness" || control === "volume") return percentage(current)
       if (control === "mute") return current === 1
-      return this.profile.usbHid.inputReadValues[String(current)] ||
-        (isInput(this.lastStatus.input) ? this.lastStatus.input : this.lastExternalInput)
+      const input = this.profile.usbHid.inputReadValues[String(current)]
+      if (!input) throw new Error("显示器返回了未知输入源")
+      return input
     }
     throw new Error("显示器承载路径不可用")
   }
@@ -1068,6 +1094,14 @@ export class MonitorController {
     return second
   }
 
+  private recordInputReadback(value: InputSource): void {
+    this.lastStatus.input = value
+    this.lastExternalInput = value
+    this.inputSettleUntil = 0
+    const detected = this.inputDetection.get(this.activeDisplayId())
+    if (detected && !detected.selectOnly) detected.current = value
+  }
+
   private async readStatus(duringControl = false): Promise<MonitorStatus> {
     if (this.externalPowerOff && !duringControl) return this.snapshot()
     if (!duringControl && Date.now() < this.inputSettleUntil) return this.snapshot()
@@ -1088,16 +1122,12 @@ export class MonitorController {
         if (control === "brightness" && typeof value === "number") this.lastStatus.brightness = value
         else if (control === "volume" && typeof value === "number") this.lastStatus.volume = value
         else if (control === "mute" && typeof value === "boolean") this.lastStatus.mute = value
-        else if (control === "input" && isInput(value)) {
-          this.lastStatus.input = value
-          this.lastExternalInput = value
-          const detected = this.inputDetection.get(this.activeDisplayId())
-          if (detected && !detected.selectOnly) detected.current = value
-        }
+        else if (control === "input" && isInput(value) && (duringControl || !this.pendingControls)) this.recordInputReadback(value)
         success++
       } catch { /* A display can expose only a subset of DDC/CI VCP features. */ }
     }
     if (!success) {
+      this.statusReady = false
       await this.detect(true)
       throw new Error("未检测到可用的显示器控制通道")
     }
@@ -1115,6 +1145,27 @@ export class MonitorController {
 
   statusSnapshot(): MonitorStatus {
     return this.snapshot()
+  }
+
+  scheduleDisplayRefresh(): void {
+    clearTimeout(this.topologyTimer)
+    if (this.externalPowerOff) return
+    this.topologyTimer = setTimeout(() => {
+      if (this.externalPowerOff) return
+      if (this.controlsActive()) return this.scheduleDisplayRefresh()
+      void this.enqueue(() => this.passive(async () => {
+        if (this.externalPowerOff || this.controlsActive()) return
+        await this.refreshDisplayTopology()
+        if (!this.statusReady && this.candidates().length) await this.readStatus()
+      })).catch(() => undefined)
+    }, 450)
+    this.topologyTimer.unref()
+  }
+
+  stopBackgroundStatus(): void {
+    clearInterval(this.backgroundTimer)
+    clearTimeout(this.topologyTimer)
+    this.backgroundTimer = undefined
   }
 
   startBackgroundStatus(intervalMs = 5000, fullIntervalMs = 30000): void {
@@ -1142,6 +1193,16 @@ export class MonitorController {
 
   private async readFastStatus(): Promise<MonitorStatus> {
     if (this.externalPowerOff || Date.now() < this.inputSettleUntil) return this.snapshot()
+    // Reconcile the first idle poll after an input write instead of leaving
+    // the requested source on screen until the next full 30-second sweep.
+    if (this.inputSettleUntil && !this.pendingControls) {
+      this.inputSettleUntil = 0
+      try {
+        const input = await this.readStable("input")
+        if (!this.pendingControls && isInput(input)) this.recordInputReadback(input)
+      } catch { /* Switching away can temporarily take the DDC path offline. */ }
+      if (this.pendingControls || this.externalPowerOff) return this.snapshot()
+    }
     const value = await this.readStable("brightness")
     if (typeof value === "number") this.lastStatus.brightness = value
     this.statusReady = true
@@ -1224,27 +1285,6 @@ export class MonitorController {
     throw new Error("DDC/CI 承载路径不可用")
   }
 
-  private async activateControlTarget(target: ControlTarget): Promise<void> {
-    await this.ensureInputTopology()
-    const selected = target === "internal"
-      ? this.displays.find((display) => display.transport === "internal-panel")
-      : this.displays.find((display) => display.id === this.externalDisplayId && display.transport !== "internal-panel") ||
-        this.displays.find((display) => display.transport !== "internal-panel")
-    if (!selected) {
-      throw new Error(target === "internal" ? "未检测到笔记本内屏" : "未检测到外接显示器")
-    }
-    if (this.activeDisplayId() !== selected.id) {
-      this.activateDisplay(selected, false)
-      if (!this.candidates().length) await this.detect(true, this.displays, false)
-    } else if (!this.profile || !this.candidates().length) {
-      await this.detect(true, this.displays, false)
-    }
-    if (!this.candidates().length) {
-      throw new Error(target === "internal" ? "笔记本内屏控制不可用" : "外接显示器控制不可用")
-    }
-    if (target === "internal") this.lastStatus.input = "internal"
-  }
-
   private async applyControl(request: ControlRequest, source: ControlSource, sequence?: number): Promise<MonitorStatus> {
     const { control, value } = request
     if ((control === "brightness" || control === "volume") && (typeof value !== "number" || !Number.isInteger(value) || value < 0 || value > 100)) throw new Error("数值控制必须是 0–100 的整数")
@@ -1256,37 +1296,29 @@ export class MonitorController {
       operation, source, control, requested: String(value), final: request.final !== false,
       profile: this.profile?.id,
     })
-    if (control === "input" && value === "internal") {
-      await this.activateControlTarget(value)
-      const status = this.statusReady ? this.snapshot() : await this.readStatus(true)
-      this.lastStatus.input = "internal"
-      this.logger?.info("control.success", {
-        operation, source, control, requested: value, confirmed: value,
-        transport: this.transport, display: this.display, profile: this.profile?.id,
-        verification: "matched", durationMs: Date.now() - startedAt,
-      })
-      return { ...status, input: "internal" }
-    }
-    if (control === "input" && isInput(value) && this.displays.length) {
+    if (control === "input" && isControlTarget(value)) {
+      if (this.externalPowerOff && value !== "internal") throw inputFailure("asleep")
       await this.ensureInputTopology()
-      if (this.displays.some(display => display.transport !== "internal-panel" && !this.inputDetection.has(display.id))) {
+      if (value !== "internal" && this.displays.some(display => display.transport !== "internal-panel" && !this.inputDetection.has(display.id))) {
         await this.refreshInputDetection()
       }
       if (sequence !== undefined && this.latestControl.get("input") !== sequence) return this.snapshot()
       const target = this.resolveInputTarget(value)
       const selected = this.displays.find(display => display.id === target.displayId)
-      if (!selected) throw new Error("未找到唯一匹配的显示器，请先在下拉框选择显示器")
-      if (this.activeDisplayId() !== selected.id) {
+      if (target.action === "unavailable") throw inputFailure(target.reason ?? "no-device")
+      if (target.displayId === this.activeDisplayId() && value === this.lastStatus.input &&
+          Date.now() < this.inputSettleUntil) return this.snapshot()
+      if (selected && this.activeDisplayId() !== selected.id) {
         // Commands queued after a shortcut follow its destination. Explicit
         // dropdown changes still invalidate commands for the previous screen.
         this.activateDisplay(selected, false)
         if (!this.candidates().length) await this.detect(true, this.displays, false)
-      } else if (!this.profile || !this.inputRoutes().length) {
+      } else if (!this.profile || !(target.action === "select-display" ? this.candidates() : this.inputRoutes()).length) {
         await this.detect(true, this.displays, false)
       }
-      if (target.action === "select-display") {
-        if (!this.candidates().length) throw new Error("目标显示器控制不可用，请检查连接")
-        if (this.inputDetection.get(selected.id)?.selectOnly) this.selectedInputTarget = { displayId: selected.id, input: value }
+      if (target.action === "select-display" && selected) {
+        if (!this.candidates().length) throw new Error(value === "internal" ? "笔记本内屏控制不可用" : "目标显示器控制不可用，请检查连接")
+        if (value !== "internal" && this.inputDetection.get(selected.id)?.selectOnly) this.selectedInputTarget = { displayId: selected.id, input: value }
         if (!this.statusReady) await this.readStatus(true)
         this.lastStatus.input = value
         this.logger?.info("control.target_selected", { source, input: value, display: selected.id, displayName: selected.name })
@@ -1294,8 +1326,6 @@ export class MonitorController {
       }
       this.selectedInputTarget = undefined
       if (!this.inputRoutes().length) throw new Error("外接显示器控制不可用")
-    } else if (control === "input" && isInput(value) && this.activeDisplay()?.transport === "internal-panel") {
-      await this.activateControlTarget(value)
     }
     const knownInputRoute = control === "input" ? this.inputRoutes() : this.candidates()
     if (knownInputRoute.length) {
@@ -1370,7 +1400,9 @@ export class MonitorController {
           this.lastStatus.input = confirmed
           this.lastExternalInput = confirmed
           const detected = this.inputDetection.get(this.activeDisplayId())
-          if (detected) detected.current = confirmed
+          // The write acknowledgement is not a physical connection report.
+          // The next VCP read will confirm the input or restore the old one.
+          if (detected) detected.current = undefined
         }
         this.trustedControls.add(control)
         this.transportFailures = 0

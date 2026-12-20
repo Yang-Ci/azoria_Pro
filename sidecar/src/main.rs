@@ -19,6 +19,8 @@ mod current_media_macos;
 mod linux_internal;
 #[cfg(target_os = "windows")]
 mod system_audio;
+#[cfg(target_os = "windows")]
+mod windows_displays;
 
 const LG_VENDOR_ID: u16 = 0x043e;
 const LG_PRODUCT_ID: u16 = 0x9a39;
@@ -144,6 +146,9 @@ impl Response {
 }
 
 fn native_displays() -> Vec<Display> {
+    #[cfg(target_os = "windows")]
+    return windows_displays::enumerate();
+    #[cfg(not(target_os = "windows"))]
     Display::enumerate()
 }
 
@@ -180,29 +185,36 @@ fn internal_probe() -> Result<Value, String> {
 }
 
 #[cfg(target_os = "windows")]
-fn internal_brightness_display(display: usize) -> Result<InternalBrightness, String> {
+fn internal_brightness_display(
+    display: usize,
+    id: Option<&str>,
+) -> Result<InternalBrightness, String> {
     if display == 0 {
         return Err("display indexes start at 1".into());
     }
-    let native_count = native_displays().len();
-    let internal_index = display
-        .checked_sub(native_count)
-        .ok_or_else(|| format!("internal panel {display} was not found"))?;
-    if internal_index == 0 {
-        return Err(format!("display {display} is a DDC/CI display"));
-    }
-    internal_brightness_displays()?
-        .into_iter()
-        .nth(internal_index - 1)
+    let panels = internal_brightness_displays()?;
+    let index = if let Some(id) = id {
+        panels
+            .iter()
+            .position(|panel| id.strip_prefix("internal-panel:") == Some(&panel.instance_name))
+    } else {
+        let native = native_displays();
+        let ids: Vec<_> = native.iter().map(|d| d.info.id.as_str()).collect();
+        windows_displays::panel_slots(&ids, &panels)
+            .iter()
+            .position(|&slot| slot == display - 1)
+    };
+    index
+        .and_then(|index| panels.into_iter().nth(index))
         .ok_or_else(|| format!("internal panel {display} was not found"))
 }
 
 #[cfg(target_os = "windows")]
-fn internal_get(display: usize, vcp: u8) -> Result<Value, String> {
+fn internal_get(display: usize, id: Option<&str>, vcp: u8) -> Result<Value, String> {
     if !matches!(vcp, 0x10 | 0x62 | 0x8d) {
         return Err("internal-panel does not support this control".into());
     }
-    let panel = internal_brightness_display(display)?;
+    let panel = internal_brightness_display(display, id)?;
     if vcp != 0x10 {
         return system_audio::access(vcp, None);
     }
@@ -216,12 +228,12 @@ fn internal_get(display: usize, vcp: u8) -> Result<Value, String> {
 }
 
 #[cfg(target_os = "windows")]
-fn internal_set(display: usize, vcp: u8, value: u16) -> Result<Value, String> {
+fn internal_set(display: usize, id: Option<&str>, vcp: u8, value: u16) -> Result<Value, String> {
     if !matches!(vcp, 0x10 | 0x62 | 0x8d) {
         return Err("internal-panel does not support this control".into());
     }
     if vcp != 0x10 {
-        internal_brightness_display(display)?;
+        internal_brightness_display(display, id)?;
         return system_audio::access(vcp, Some(value));
     }
     if value > 100 {
@@ -229,7 +241,7 @@ fn internal_set(display: usize, vcp: u8, value: u16) -> Result<Value, String> {
     }
     let brightness =
         u8::try_from(value).map_err(|_| "internal-panel brightness must be 0-100".to_string())?;
-    let panel = internal_brightness_display(display)?;
+    let panel = internal_brightness_display(display, id)?;
     let connection = WMIConnection::with_namespace_path("ROOT\\WMI")
         .map_err(|error| format!("WMI initialization failed: {error}"))?;
     let methods: Vec<InternalBrightnessMethods> = connection
@@ -255,12 +267,17 @@ fn internal_set(display: usize, vcp: u8, value: u16) -> Result<Value, String> {
 }
 
 #[cfg(not(any(target_os = "windows", target_os = "linux")))]
-fn internal_get(_display: usize, _vcp: u8) -> Result<Value, String> {
+fn internal_get(_display: usize, _id: Option<&str>, _vcp: u8) -> Result<Value, String> {
     Err("internal-panel brightness is only available on Windows and Linux".into())
 }
 
 #[cfg(not(any(target_os = "windows", target_os = "linux")))]
-fn internal_set(_display: usize, _vcp: u8, _value: u16) -> Result<Value, String> {
+fn internal_set(
+    _display: usize,
+    _id: Option<&str>,
+    _vcp: u8,
+    _value: u16,
+) -> Result<Value, String> {
     Err("internal-panel brightness is only available on Windows and Linux".into())
 }
 
@@ -285,7 +302,14 @@ fn native_display(display: usize, display_id: Option<&str>) -> Result<Display, S
         }
         return Err(format!("display ID {id} was not found"));
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "windows")]
+    if let Some(id) = display_id {
+        return native_displays()
+            .into_iter()
+            .find(|d| d.info.id == id)
+            .ok_or_else(|| format!("display ID {id} was not found"));
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
     let _ = display_id;
     if display == 0 {
         return Err("display indexes start at 1".into());
@@ -571,7 +595,18 @@ fn execute(request: Request) -> Result<Value, String> {
             transport: Transport::NativeDdc,
         } => {
             let displays = native_displays();
-            Ok(json!({ "transport": "native-ddc", "count": displays.len() }))
+            let count = displays.len();
+            #[cfg(target_os = "windows")]
+            let count = {
+                let ids: Vec<_> = displays.iter().map(|d| d.info.id.as_str()).collect();
+                let panels = internal_brightness_displays().unwrap_or_default();
+                count
+                    - windows_displays::panel_slots(&ids, &panels)
+                        .iter()
+                        .filter(|&&slot| slot < count)
+                        .count()
+            };
+            Ok(json!({ "transport": "native-ddc", "count": count }))
         }
         Request::Probe {
             transport: Transport::LgHidDdc,
@@ -605,25 +640,33 @@ fn execute(request: Request) -> Result<Value, String> {
                 .collect();
             #[cfg(target_os = "windows")]
             {
-                let ddc_count = displays.len();
-                displays.extend(internal_brightness_displays()?.into_iter().enumerate().map(
-                    |(offset, panel)| {
-                        let model = panel
-                            .instance_name
-                            .split('\\')
-                            .nth(1)
-                            .filter(|value| !value.is_empty())
-                            .unwrap_or("Internal Panel");
-                        json!({
-                            "display": ddc_count + offset + 1,
-                            "driver": "wmi",
-                            "id": format!("internal-panel:{}", panel.instance_name),
-                            "model": model,
-                            "system": "windows",
-                            "transport": "internal-panel"
-                        })
-                    },
-                ));
+                let panels = internal_brightness_displays().unwrap_or_default();
+                let ids: Vec<_> = displays
+                    .iter()
+                    .map(|d| d["id"].as_str().unwrap_or_default())
+                    .collect();
+                let slots = windows_displays::panel_slots(&ids, &panels);
+                for (slot, panel) in slots.into_iter().zip(panels) {
+                    let model = panel
+                        .instance_name
+                        .split('\\')
+                        .nth(1)
+                        .filter(|value| !value.is_empty())
+                        .unwrap_or("Internal Panel");
+                    let entry = json!({
+                        "display": slot + 1,
+                        "driver": "wmi",
+                        "id": format!("internal-panel:{}", panel.instance_name),
+                        "model": model,
+                        "system": "windows",
+                        "transport": "internal-panel"
+                    });
+                    if slot < displays.len() {
+                        displays[slot] = entry;
+                    } else {
+                        displays.push(entry);
+                    }
+                }
             }
             #[cfg(target_os = "linux")]
             {
@@ -678,8 +721,7 @@ fn execute(request: Request) -> Result<Value, String> {
             }
             #[cfg(not(target_os = "linux"))]
             {
-                let _ = display_id;
-                internal_get(display, vcp)
+                internal_get(display, display_id.as_deref(), vcp)
             }
         }
         Request::Get {
@@ -707,8 +749,7 @@ fn execute(request: Request) -> Result<Value, String> {
             }
             #[cfg(not(target_os = "linux"))]
             {
-                let _ = display_id;
-                internal_set(display, vcp, value)
+                internal_set(display, display_id.as_deref(), vcp, value)
             }
         }
         Request::Set {

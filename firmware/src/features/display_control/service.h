@@ -3,6 +3,7 @@
 #include <Arduino.h>
 
 #include "services/device_config.h"
+#include "features/display_control/input_targets.h"
 
 namespace DisplayControl {
 
@@ -63,6 +64,8 @@ struct RemoteState {
   bool muted = false;
   char input[12] = "usbc";
   char input_icons[5] = "wmld";
+  InputTargets input_targets;
+  char input_rejection = 0;
   char message[48] = "Connecting";
   bool brightness_pending = false;
   bool volume_pending = false;

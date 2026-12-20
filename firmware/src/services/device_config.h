@@ -13,5 +13,6 @@ struct DeviceConfig {
 };
 
 bool loadDeviceConfig(DeviceConfig &config);
-void saveDeviceConfig(const DeviceConfig &config);
+bool saveDeviceConfig(const DeviceConfig &config);
+String touchDeviceId();
 void clearDeviceConfig();

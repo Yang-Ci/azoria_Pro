@@ -46,7 +46,6 @@ lv_obj_t *date_label = nullptr;
 constexpr int kBrightnessSegmentCount = 40;
 lv_obj_t *brightness_segments[kBrightnessSegmentCount]{};
 int lit_segments = 0;
-constexpr int kInputCount = 5;
 constexpr int kInputOrder[kInputCount] = {3, 1, 2, 0, 4};
 lv_obj_t *input_strip = nullptr;
 lv_obj_t *input_buttons[kInputCount]{};
@@ -64,6 +63,11 @@ uint32_t volume_last_sent = 0;
 uint32_t post_interaction_redraw_due = 0;
 uint32_t next_clock_update = 0;
 uint16_t active_input = 3;
+InputTargets input_targets;
+bool desktop_online = false;
+const char *input_notice = nullptr;
+uint32_t input_notice_at = 0;
+constexpr uint32_t kInputNoticeMs = 2600;
 int16_t pending_input = -1;
 int16_t pressed_input = -1;
 lv_point_t input_press_point{};
@@ -142,9 +146,6 @@ constexpr uint32_t kBrightnessDragSendIntervalMs = 80;
 constexpr uint32_t kPostInteractionRedrawDelayMs = 2000;
 constexpr uint32_t kLightAccent = 0xE8C58A;
 constexpr uint32_t kSoundAccent = 0xA9D2FF;
-constexpr const char *kInputValues[] = {
-    "dp1", "hdmi1", "hdmi2", "usbc", "internal",
-};
 constexpr const char *kInputLabels[] = {
     "DP", "HDMI 1", "HDMI 2", "USB-C", "PANEL",
 };
@@ -497,6 +498,17 @@ void setFooter(const char *text) {
   }
 }
 
+void showInputNotice(const char *text) {
+  input_notice = text;
+  input_notice_at = millis();
+  setFooter(text);
+}
+
+const char *pendingInputMessage() {
+  return pending_input >= 0 && input_targets.values[pending_input] == '1'
+             ? "正在选择显示器" : "正在检查通道";
+}
+
 void scheduleFullRedraw() {
   post_interaction_redraw_due =
       millis() + kPostInteractionRedrawDelayMs;
@@ -520,19 +532,13 @@ const char *localizedMessage(const char *message) {
   return "";
 }
 
-int inputIndex(const char *value) {
-  if (!value) return -1;
-  for (int index = 0; index < kInputCount; ++index) {
-    if (!strcmp(value, kInputValues[index])) return index;
-  }
-  return -1;
-}
-
 void updateInputButtons(bool pending = false) {
-  const int selected_input = pending && pending_input >= 0 ? pending_input : active_input;
+  const bool detected = pending && pending_input >= 0 && input_targets.values[pending_input] == '1';
+  const int selected_input = detected ? pending_input : active_input;
   for (int index = 0; index < kInputCount; ++index) {
     if (!input_buttons[index]) continue;
-    const bool selected = index == selected_input;
+    const bool missing = input_targets.values[index] == '0';
+    const bool selected = desktop_online && index == selected_input && input_targets.selectableAsCurrent(index);
     lv_color_t button_color =
         color(selected ? 0xE1F4FF : 0x1D1D1D);
     lv_obj_set_style_bg_color(input_buttons[index], button_color, 0);
@@ -559,7 +565,7 @@ void updateInputButtons(bool pending = false) {
     lv_color_t icon_color = color(selected ? 0x050505 : 0xEBF4FF);
     lv_obj_set_style_img_recolor(icon, icon_color, 0);
     lv_obj_set_style_img_recolor_opa(icon, LV_OPA_COVER, 0);
-    lv_obj_set_style_opa(icon, LV_OPA_COVER, LV_STATE_DISABLED);
+    lv_obj_set_style_opa(icon, missing ? LV_OPA_40 : LV_OPA_COVER, 0);
   }
 }
 
@@ -580,6 +586,7 @@ void updateMuteVisual() {
 }
 
 void brightnessPressed(lv_event_t *) {
+  if (input_notice) { input_notice = nullptr; setFooter(""); }
   brightness_dragging = true;
   updateBrightnessSegments(lv_slider_get_value(brightness_slider));
   post_interaction_redraw_due = 0;
@@ -617,6 +624,7 @@ void updateVolumeVisual(int value) {
 }
 
 void volumePressed(lv_event_t *) {
+  if (input_notice) { input_notice = nullptr; setFooter(""); }
   volume_dragging = true;
   post_interaction_redraw_due = 0;
 }
@@ -645,6 +653,7 @@ void volumeReleased(lv_event_t *event) {
 }
 
 void muteClicked(lv_event_t *) {
+  input_notice = nullptr;
   bool requested = !local_muted;
   if (!queueBooleanControl("mute", requested)) {
     setFooter("静音失败");
@@ -679,15 +688,20 @@ void inputClicked(lv_event_t *event) {
   }
   pressed_input = -1;
   const int selected_input = pending_input >= 0 ? pending_input : active_input;
-  if (index < 0 || index >= kInputCount || index == selected_input) return;
+  if (index < 0 || index >= kInputCount) return;
   if (brightness_dragging || volume_dragging) return;
+  if (!desktop_online) return showInputNotice("请先连接电脑");
+  if (const char *notice = inputNotice(input_targets.values[index])) return showInputNotice(notice);
+  if (!controls_enabled) return showInputNotice("显示器控制暂不可用");
+  if (index == selected_input && (pending_input >= 0 || input_targets.selectableAsCurrent(index))) return;
+  input_notice = nullptr;
   if (!queueStringControl("input", kInputValues[index])) {
-    setFooter("切换失败");
+    showInputNotice("切换失败");
     return;
   }
   pending_input = static_cast<int16_t>(index);
   updateInputButtons(true);
-  setFooter("正在切换信号源");
+  setFooter(pendingInputMessage());
   lv_obj_set_style_text_color(footer_text, color(0xFFC166), 0);
   Serial.printf("INPUT_COMMIT,INDEX=%d,VALUE=%s\n",
                 index, kInputValues[index]);
@@ -1907,6 +1921,8 @@ void refresh() {
       !state.input_pending && reported_input >= 0 &&
       active_input != static_cast<uint16_t>(reported_input);
   bool enabled_needs_reconcile = controls_enabled != state.ready;
+  const bool notice_expired = input_notice && millis() - input_notice_at >= kInputNoticeMs;
+  if (notice_expired) input_notice = nullptr;
   // The transport clears the old cover before fetching the next one.
   // Bridge a short gap, but never keep stale art indefinitely.
   const bool artwork_changed = shown_artwork_revision != state.music_artwork_revision;
@@ -1915,7 +1931,7 @@ void refresh() {
     artwork_clear_due = millis() + 420;
   const bool update_artwork = artwork_changed && (state.music_has_artwork || !state.music_available ||
       !music_view_active || !artwork_clear_due || static_cast<int32_t>(millis() - artwork_clear_due) >= 0);
-  if (!update_artwork && state.revision == shown_revision &&
+  if (!notice_expired && !update_artwork && state.revision == shown_revision &&
       !brightness_needs_reconcile && !volume_needs_reconcile &&
       !mute_needs_reconcile &&
       !input_needs_reconcile &&
@@ -1923,6 +1939,9 @@ void refresh() {
     return;
   }
   shown_revision = state.revision;
+  const bool online_changed = desktop_online != state.online;
+  desktop_online = state.online;
+  const bool targets_changed = input_targets.update(state.input_targets);
   setControlsEnabled(state.ready);
 
   const lv_color_t status_color = color(!state.ready ? 0xF59E0B : state.online ? 0x70FF00 : 0xEF4444);
@@ -1947,7 +1966,11 @@ void refresh() {
     active_input = static_cast<uint16_t>(reported_input);
   }
   const bool pending_cleared = !state.input_pending && pending_input >= 0;
-  if (pending_cleared) pending_input = -1;
+  if (pending_cleared) {
+    pending_input = -1;
+    const char *notice = inputNotice(state.input_rejection);
+    if (notice && !input_notice) showInputNotice(notice);
+  }
   for (int index = 0; index < 4; ++index) {
     const InputGlyph glyph = inputGlyph(state.input_icons[index]);
     if (lv_img_get_src(input_icons[index]) != glyph.image) {
@@ -1955,7 +1978,7 @@ void refresh() {
       lv_obj_set_pos(input_icons[index], glyph.x, glyph.y);
     }
   }
-  if (input_needs_reconcile || pending_cleared) updateInputButtons(state.input_pending);
+  if (targets_changed || online_changed || input_needs_reconcile || pending_cleared) updateInputButtons(state.input_pending);
 
   if (update_artwork) {
     artwork_clear_due = 0;
@@ -2065,9 +2088,10 @@ void refresh() {
     else lv_obj_add_flag(button, LV_OBJ_FLAG_HIDDEN);
   }
 
-  const char *message = state.input_pending ? "正在切换信号源" : localizedMessage(state.message);
+  const char *message = input_notice ? input_notice :
+      state.input_pending ? pendingInputMessage() : localizedMessage(state.message);
   if (footer_text && strcmp(lv_label_get_text(footer_text), message)) {
-    lv_obj_set_style_text_color(footer_text, color(state.input_pending ? 0xFFC166 : 0xFF6B6B), 0);
+    lv_obj_set_style_text_color(footer_text, color(state.input_pending && !input_notice ? 0xFFC166 : 0xFF6B6B), 0);
     lv_label_set_text(footer_text, message);
     lv_obj_align(footer_text, LV_ALIGN_TOP_RIGHT, -16, 141);
   }

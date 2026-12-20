@@ -1,5 +1,6 @@
 import { Check, Laptop, LoaderCircle } from "lucide-react"
 import type { ControlTarget, MonitorInputTarget } from "../../../shared/contracts"
+import { inputMessages } from "../../../shared/input-targets"
 
 const inputs: { value: ControlTarget; label: string }[] = [
   { value: "dp1", label: "DisplayPort" },
@@ -38,7 +39,7 @@ type InputDeckProps = {
   targets: MonitorInputTarget[]
   online: boolean
   disabled: boolean
-  pending: boolean
+  pending: ControlTarget | null
   onSelect: (input: ControlTarget) => void
 }
 
@@ -55,7 +56,7 @@ function focusNeighbour(event: React.KeyboardEvent<HTMLDivElement>) {
 export function InputDeck({ current, displayId, targets, online, disabled, pending, onSelect }: InputDeckProps) {
   const center = inputs.findIndex(item => item.value === current)
   const half = Math.floor(inputs.length / 2)
-  return <div className="input-stage" role="group" aria-label="显示器输入源" aria-busy={pending} onKeyDown={focusNeighbour}>
+  return <div className="input-stage" role="group" aria-label="显示器输入源" aria-busy={!!pending} onKeyDown={focusNeighbour}>
     <svg className="deck-orbit" viewBox="0 0 1000 300" preserveAspectRatio="none" fill="none" aria-hidden="true">
       <ellipse cx="500" cy="154" rx="472" ry="125" stroke="currentColor" strokeOpacity=".15" />
       <ellipse cx="500" cy="154" rx="488" ry="137" stroke="currentColor" strokeOpacity=".27" strokeDasharray="1 6" strokeWidth="2" />
@@ -68,16 +69,19 @@ export function InputDeck({ current, displayId, targets, online, disabled, pendi
     </div>)}
     {inputs.map(({ label, value }, index) => {
       const target = targets.find(item => item.input === value)
-      const selected = online && current === value && target?.displayId === displayId
-      const available = target && target.action !== "unavailable"
+      const selected = online && current === value && target?.displayId === displayId && target.action === "select-display"
+      const reason = target?.reason
       // Wrap the two neighbours on each side without duplicating controls.
       const position = (index - center + inputs.length + half) % inputs.length - half
-      const detail = selected ? "当前输入源" : available ? target.displayName : online ? "未匹配" : "未连接"
-      return <button key={value} type="button" className="source-card" data-position={position}
-        aria-pressed={!!selected} disabled={disabled || !available} title={target?.displayName || undefined}
+      const detail = pending === value ? (target?.action === "select-display" ? "正在选择显示器" : "正在检查通道") :
+        selected ? "当前输入源" : reason === "no-device" ? "暂无设备" :
+        reason === "ambiguous" ? "需选择显示器" : reason === "asleep" ? "外接屏已熄灭" :
+        target?.action === "switch-input" ? "未确认连接" : target?.displayName || "检测中"
+      return <button key={value} type="button" className="source-card" data-position={position} data-unavailable={reason}
+        aria-pressed={!!selected} disabled={disabled || !target} title={reason ? inputMessages[reason] : target?.displayName || undefined}
         onClick={() => onSelect(value)}>
         <span className="source-index" aria-hidden="true">0{index+1}</span>
-        {position === 0 && pending ? <LoaderCircle className="source-indicator animate-spin" /> :
+        {value === pending ? <LoaderCircle className="source-indicator animate-spin" /> :
           selected ? <Check className="source-indicator" strokeWidth={3} /> : <span className="source-light" />}
         <Port input={value} />
         <strong>{label}</strong>

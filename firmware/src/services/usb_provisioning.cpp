@@ -190,8 +190,15 @@ void testCredentials(const DeviceConfig &config) {
     return;
   }
 
+  if (!saveDeviceConfig(config)) {
+    WiFi.disconnect(false, true, 1000);
+    Serial.println("AZORIA_ERROR configuration save failed");
+    Serial.flush();
+    if (has_saved_config && !saved_config.ssid.isEmpty()) restoreSavedWiFi(saved_config);
+    return;
+  }
   WiFi.setAutoReconnect(true);
-  saveDeviceConfig(config);
+  Serial.printf("AZORIA_DEVICE_ID %s\n", touchDeviceId().c_str());
   Serial.printf("AZORIA_WIFI_OK ip=%s\n", WiFi.localIP().toString().c_str());
   Serial.println("AZORIA_OK configuration saved");
   Serial.flush();
@@ -368,7 +375,10 @@ void handleLine(String line) {
       Serial.println("AZORIA_ERROR invalid pairing configuration");
       return;
     }
-    saveDeviceConfig(config);
+    if (!saveDeviceConfig(config)) {
+      Serial.println("AZORIA_ERROR configuration save failed");
+      return;
+    }
     Serial.println("AZORIA_OK Bluetooth pairing saved");
     Serial.flush();
     delay(250);
@@ -383,7 +393,13 @@ void handleLine(String line) {
   config.ssid = formValue(form, "ssid");
   config.password = formValue(form, "pass");
   config.host = formValue(form, "host");
-  config.port = static_cast<uint16_t>(formValue(form, "port").toInt());
+  const String port = formValue(form, "port");
+  const long number = port.toInt();
+  if (number < 1 || number > 65535 || strspn(port.c_str(), "0123456789") != port.length()) {
+    Serial.println("AZORIA_ERROR invalid configuration");
+    return;
+  }
+  config.port = static_cast<uint16_t>(number);
   config.token = formValue(form, "token");
   if (config.ssid.isEmpty() || !config.valid()) {
     Serial.println("AZORIA_ERROR invalid configuration");
@@ -402,12 +418,17 @@ void beginUsbProvisioning() {
 
 void usbProvisioningLoop() {
   static uint32_t last_ready = 0;
+  static bool discard_line = false;
   if (millis() - last_ready >= 5000) {
     Serial.println("AZORIA_READY usb provisioning");
     last_ready = millis();
   }
   while (Serial.available()) {
     char value = static_cast<char>(Serial.read());
+    if (discard_line) {
+      if (value == '\n') discard_line = false;
+      continue;
+    }
     if (value == '\r') continue;
     if (value == '\n') {
       handleLine(input);
@@ -416,6 +437,7 @@ void usbProvisioningLoop() {
       input += value;
     } else {
       input = "";
+      discard_line = true;
       Serial.println("AZORIA_ERROR command too long");
     }
   }

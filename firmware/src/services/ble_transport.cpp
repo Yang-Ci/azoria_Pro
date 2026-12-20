@@ -1,4 +1,5 @@
 #include "services/ble_transport.h"
+#include "features/display_control/input_targets.h"
 
 #include <BLEDevice.h>
 #include <BLEServer.h>
@@ -30,7 +31,7 @@ SemaphoreHandle_t response_ready = nullptr;
 SemaphoreHandle_t exchange_mutex = nullptr;
 volatile bool central_connected = false;
 volatile bool central_validated = false;
-volatile bool legacy_status = false;
+volatile uint8_t status_version = 3;
 uint32_t next_request_id = 1;
 String received_response;
 bool ota_active = false;
@@ -357,7 +358,7 @@ class ServerCallbacks : public BLEServerCallbacks {
     const bool has_remaining_central = server->getConnectedCount() > 0;
     central_connected = has_remaining_central;
     if (!has_remaining_central) {
-      legacy_status = false;
+      status_version = 3;
       central_validated = false;
       consecutive_exchange_failures = 0;
     }
@@ -471,7 +472,7 @@ bool exchange(const String &unsigned_request, uint32_t request_id,
 bool decodeStatus(const String &wire, String &response) {
   const int count = fieldCount(wire);
   if ((count != 12 && count != 14 && count != 15 && count != 16 &&
-       count != 19 && count != 20 && count != 21) ||
+       count != 19 && count != 20 && count != 21 && count != 22) ||
       field(wire, 3) != "S") return false;
   response =
       "{\"brightness\":" + field(wire, 4) +
@@ -503,13 +504,16 @@ bool decodeStatus(const String &wire, String &response) {
   if (count >= 20) {
     response += ",\"touchRotationDegrees\":" + field(wire, 18);
   }
-  if (count == 21) {
+  if (count >= 21) {
     const String icons = field(wire, 19);
     if (icons.length() == 4 && strspn(icons.c_str(), "wmld-") == 4)
       response += ",\"touchInputIcons\":\"" + icons + "\"";
   }
-  response += "}";
-  response.remove(response.length() - 1);
+  if (count == 22) {
+    const String targets = field(wire, 20);
+    if (DisplayControl::InputTargets::valid(targets.c_str()))
+      response += ",\"touchInputTargets\":\"" + targets + "\"";
+  }
   response += ",\"transport\":\"ble\"}";
   return true;
 }
@@ -720,10 +724,12 @@ bool bleTransportRequest(const char *method, const String &path,
       "Q|" + boot_nonce + "|" + String(request_id);
   String wire;
   if (!strcmp(method, "GET") && path == "/v1/status") {
-    if (!legacy_status) {
-      if (!exchange(unsigned_request + "|S2", request_id, wire, timeout_ms)) return false;
+    // Negotiate once per connection. Older desktops still accept S2 or S.
+    while (status_version > 1) {
+      const uint8_t version = status_version;
+      if (!exchange(unsigned_request + "|S" + String(version), request_id, wire, timeout_ms)) return false;
       if (field(wire, 3) != "E" || field(wire, 4) != "protocol") return decodeStatus(wire, response);
-      legacy_status = true;
+      status_version = version - 1;
       request_id = next_request_id++;
       unsigned_request = "Q|" + boot_nonce + "|" + String(request_id);
     }

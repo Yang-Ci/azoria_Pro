@@ -5,6 +5,7 @@ import { createServer, request as httpRequest, type IncomingMessage, type Server
 import type { AddressInfo } from "node:net"
 import { networkInterfaces } from "node:os"
 import type { ControlRequest, LanDevice, MonitorStatus, MusicControlRequest } from "../shared/contracts"
+import { inputFailure, inputFailureReason, isInputFailureReason, touchInputTargets } from "../shared/input-targets"
 import type { MonitorController } from "./monitor"
 import type { WallpaperManager } from "./wallpaper"
 import type { MusicManager } from "./music"
@@ -145,9 +146,9 @@ export class LanController {
   }
 
   private control(request: ControlRequest, source: "touch" | "desktop-peer"): Promise<MonitorStatus> {
-    if (this.displayPower?.snapshot().off && this.monitor.connectionSnapshot().transport !== "internal-panel" &&
-        !(request.control === "input" && request.value === "internal")) {
-      return Promise.reject(new Error("外接屏已熄灭，请先在电源面板恢复外接屏"))
+    if (this.displayPower?.snapshot().off && (request.control === "input"
+      ? request.value !== "internal" : this.monitor.connectionSnapshot().transport !== "internal-panel")) {
+      return Promise.reject(inputFailure("asleep"))
     }
     return this.brightnessLink ? this.brightnessLink.control(request, source) : this.monitor.control(request, source)
   }
@@ -316,10 +317,14 @@ export class LanController {
     if (!sameSubnet(remote.address, network) || message.length > 512) return
     const fields = message.toString("utf8").split("|")
 
-    if (fields[0] === "AZORIA_DESKTOP_HEARTBEAT_V1" && fields.length === 6) {
+    // The elected host adds its four control values to the normal heartbeat.
+    if (fields[0] === "AZORIA_DESKTOP_HEARTBEAT_V1" && (fields.length === 6 || fields.length === 10)) {
       const id = fields[1] || ""
       if (!/^[0-9a-f]{32}$/i.test(id) || fields[2] !== remote.address || !["0", "1"].includes(fields[3] || "") ||
           !["0", "1"].includes(fields[4] || "") || !/^\d+$/.test(fields[5] || "")) return
+      if (fields.length === 10 && (fields[3] !== "1" || fields[4] !== "1" ||
+        !fields.slice(6, 8).every(value => /^\d{1,3}$/.test(value) && Number(value) <= 100) ||
+        !["0", "1"].includes(fields[8]!) || this.parseControl("input", fields[9]!) === undefined)) return
       this.peers.set(id, { id, address: remote.address, reachable: fields[3] === "1", master: fields[4] === "1", seenAt: Date.now() })
       this.refreshMaster()
       return
@@ -355,7 +360,9 @@ export class LanController {
         clearInterval(waiter.repeat)
         this.relayWaiters.delete(key)
         const value = fields[5] === "1" && fields[7] === waiter.control ? this.parseControl(waiter.control, fields[8] || "") : undefined
-        if (value === undefined) waiter.reject(new Error("没有 Desktop 能执行当前 DDC/CI 命令"))
+        if (fields[5] === "0" && waiter.control === "input" && fields[7] === "input" && isInputFailureReason(fields[8])) {
+          waiter.reject(inputFailure(fields[8]))
+        } else if (value === undefined) waiter.reject(new Error("没有 Desktop 能执行当前 DDC/CI 命令"))
         else waiter.resolve(value)
       }
       return
@@ -370,10 +377,11 @@ export class LanController {
     this.rememberTouch(touchId!, remote.address)
     const key = `${touchId}:${bootNonce}:${commandId}`
     const cached = this.commandResults.get(key)
-    if (cached) {
+    if (cached && cached.expiresAt > Date.now()) {
       socket.send(Buffer.from(cached.wire), discoveryPort, remote.address)
       return
     }
+    if (cached) this.commandResults.delete(key)
     if (this.inflightCommands.has(key)) return
     this.inflightCommands.add(key)
     const master = this.refreshMaster()
@@ -405,6 +413,10 @@ export class LanController {
       const status = await this.control(request, "touch")
       return status[request.control]
     }
+    if (!master && request.control === "input") {
+      const reason = this.monitor.controlState?.().targets.find(target => target.input === request.value)?.reason
+      if (reason) throw inputFailure(reason)
+    }
     if (!entry) throw new Error("没有可用的局域网接口")
     const touchId = this.desktopId.slice(0, 12).toUpperCase()
     const key = `${touchId}:${sourceNonce.toLowerCase()}:${sourceCommandId}`
@@ -422,6 +434,29 @@ export class LanController {
     })
   }
 
+  private localTouchStatus(available: boolean): MonitorStatus {
+    const wallpaper = this.wallpaper?.info()
+    const touchSleep = this.touchSleep?.settings()
+    const state = this.monitor.controlState?.()
+    return {
+      ...(state?.status ?? this.monitor.snapshot()),
+      available,
+      wallpaperHash: wallpaper?.sha256 || "",
+      wallpaperSize: wallpaper?.size || 0,
+      wallpaperIdleMinutes: this.wallpaper?.settings().idleMinutes ?? 5,
+      touchSleepEnabled: touchSleep ? touchSleepDeviceEnabled(touchSleep) : false,
+      touchSleepStartMinutes: touchSleep?.startMinutes ?? 0,
+      touchSleepEndMinutes: touchSleep?.endMinutes ?? 0,
+      touchSleepActive: touchSleep?.active ?? false,
+      ...touchBacklightWire(this.displayPower?.snapshot().touchBacklight),
+      touchRotationDegrees: this.touchRotation?.settings().degrees ?? 0,
+      touchInputIcons: this.sharedDisplays?.touchInputIcons(state?.targets),
+      touchInputTargets: touchInputTargets(state?.targets ?? []),
+      ...this.displayPower?.touchStatus(),
+      ...this.music?.touchStatus(),
+    }
+  }
+
   async relayStatus(): Promise<MonitorStatus> {
     let master = this.refreshMaster()
     if (!master) {
@@ -436,30 +471,9 @@ export class LanController {
       })
       master = this.refreshMaster()
     }
-    if (master === this.desktopId) {
-      // BLE heartbeat must not wait for a full multi-VCP DDC/CI read. The
-      // regular Desktop probe keeps this snapshot current; control writes still
-      // perform their own targeted readback before acknowledgement.
-      const wallpaper = this.wallpaper?.info()
-      const touchSleep = this.touchSleep?.settings()
-      const touchRotation = this.touchRotation?.settings()
-      return {
-        ...this.monitor.snapshot(),
-        available: this.reachable,
-        wallpaperHash: wallpaper?.sha256 || "",
-        wallpaperSize: wallpaper?.size || 0,
-        wallpaperIdleMinutes: this.wallpaper?.settings().idleMinutes ?? 5,
-        touchSleepEnabled: touchSleep ? touchSleepDeviceEnabled(touchSleep) : false,
-        touchSleepStartMinutes: touchSleep?.startMinutes ?? 0,
-        touchSleepEndMinutes: touchSleep?.endMinutes ?? 0,
-        touchSleepActive: touchSleep?.active ?? false,
-        ...touchBacklightWire(this.displayPower?.snapshot().touchBacklight),
-        touchRotationDegrees: touchRotation?.degrees ?? 0,
-        touchInputIcons: this.sharedDisplays?.touchInputIcons(),
-        ...this.displayPower?.touchStatus(),
-        ...this.music?.touchStatus(),
-      }
-    }
+    // An online Desktop without a controllable display still knows which
+    // shortcuts are missing. Report that separately from a lost BLE link.
+    if (!master || master === this.desktopId) return this.localTouchStatus(this.reachable && this.monitor.hasStatus())
     const now = Date.now()
     const peer = (master ? this.peers.get(master) : undefined) || [...this.peers.values()]
       .filter((candidate) => candidate.reachable && now - candidate.seenAt <= peerMaxAgeMs)
@@ -493,6 +507,13 @@ export class LanController {
     touchAddress: string,
     command: { touchId: string; bootNonce: string; commandId: string; control: ControlRequest["control"]; value: ControlRequest["value"]; final: boolean; finalValue: string; key: string; delay: number },
   ): Promise<void> {
+    const reply = (accepted: boolean, value: string) => {
+      const confirmed = accepted && command.control !== "input" ? command.finalValue : "0"
+      const result = `AZORIA_DESKTOP_RESULT_V1|${command.touchId}|${command.bootNonce}|${command.commandId}|${this.desktopId}|${accepted ? 1 : 0}|${confirmed}|${command.control}|${value}`
+      const wire = this.broadcast(socket, network, result)
+      this.commandResults.set(command.key, { wire, expiresAt: Date.now() + commandCacheMs })
+      socket.send(Buffer.from(wire), discoveryPort, touchAddress)
+    }
     try {
       if (command.delay) await new Promise((resolve) => setTimeout(resolve, command.delay))
       if (this.commandResults.has(command.key)) return
@@ -510,6 +531,10 @@ export class LanController {
         this.peers.set(this.desktopId, { id: this.desktopId, address: network.address, reachable: this.reachable, master: this.isMaster, seenAt: Date.now() })
         if (!this.reachable) {
           this.releaseMaster(socket, network)
+          if (!this.refreshMaster() && command.control === "input") {
+            const reason = this.monitor.controlState?.().targets.find(target => target.input === command.value)?.reason
+            if (reason) reply(false, reason)
+          }
           return
         }
       }
@@ -527,12 +552,12 @@ export class LanController {
       this.masterId = this.desktopId
       const self = this.peers.get(this.desktopId)
       if (self) self.master = true
-      const confirmed = command.control === "input" ? "0" : command.finalValue
-      const result = `AZORIA_DESKTOP_RESULT_V1|${command.touchId}|${command.bootNonce}|${command.commandId}|${this.desktopId}|1|${confirmed}|${command.control}|${encoded}`
-      const wire = this.broadcast(socket, network, result)
-      this.commandResults.set(command.key, { wire, expiresAt: Date.now() + commandCacheMs })
-      socket.send(Buffer.from(wire), discoveryPort, touchAddress)
-    } catch {
+      reply(true, encoded)
+    } catch (error) {
+      // A known routing decision is final. Send it back immediately so the
+      // Touch doesn't spend the retry window waiting for a different master.
+      const reason = command.control === "input" && inputFailureReason(error)
+      if (reason) reply(false, reason)
       // A DDC/CI write failure does not prove that this Desktop is offline or
       // unelectable. Keep the current master so the next touch retry can use
       // the route immediately; the heartbeat probe will update health.
@@ -614,28 +639,12 @@ export class LanController {
         // Touch needs a fast heartbeat and clock sync. DDC/CI reads are slow
         // and already run in the monitor's background queue; return its latest
         // snapshot immediately so this endpoint never times out behind them.
-        const wallpaper = this.wallpaper?.info()
-        const touchSleep = this.touchSleep?.settings()
-        const touchRotation = this.touchRotation?.settings()
         return this.json(response, 200, {
-          ...this.monitor.snapshot(),
-          available: this.monitor.hasStatus(),
+          ...this.localTouchStatus(this.monitor.hasStatus()),
           ...this.clock(),
-          wallpaperHash: wallpaper?.sha256 || "",
-          wallpaperSize: wallpaper?.size || 0,
-          wallpaperKind: wallpaper?.kind || "",
+          wallpaperKind: this.wallpaper?.info()?.kind || "",
           ...(this.memories?.authorized(request.headers.authorization) ? this.memories.info() : {}),
           wallpaperLibraryHash: this.wallpaper?.touchManifestHash(),
-          ...this.music?.touchStatus(),
-          wallpaperIdleMinutes: this.wallpaper?.settings().idleMinutes ?? 5,
-          touchSleepEnabled: touchSleep ? touchSleepDeviceEnabled(touchSleep) : false,
-          touchSleepStartMinutes: touchSleep?.startMinutes ?? 0,
-          touchSleepEndMinutes: touchSleep?.endMinutes ?? 0,
-          touchSleepActive: touchSleep?.active ?? false,
-          ...touchBacklightWire(this.displayPower?.snapshot().touchBacklight),
-          touchRotationDegrees: touchRotation?.degrees ?? 0,
-          touchInputIcons: this.sharedDisplays?.touchInputIcons(),
-          ...this.displayPower?.touchStatus(),
         })
       }
       if (request.method === "GET" && request.url === "/v1/computer/status") {
@@ -733,6 +742,8 @@ export class LanController {
       }
       return this.json(response, 404, { ok: false, error: "not found" })
     } catch (error) {
+      const reason = inputFailureReason(error)
+      if (reason) return this.json(response, 409, { accepted: false, confirmed: false, error: reason })
       return this.json(response, 400, { ok: false, error: error instanceof Error ? error.message : "request failed" })
     }
   }

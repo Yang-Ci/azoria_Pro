@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from "react"
 import { Activity, AudioLines, Battery, Bluetooth, Cable, Check, Copy, Minus, Square, X, CodeXml, Cpu, FileUp, Monitor, Radio, RefreshCw, Router, Settings, SlidersHorizontal, Sun, Tablet, Volume2, VolumeX, Zap } from "lucide-react"
-import type { ControlName, ControlTarget, DiagnosticsReport, FirmwareImage, LanDevice, MonitorConnectionInfo, MonitorDisplaySummary, MonitorInputTarget, MonitorStatus, MonitorSystem, MonitorTransport, UsbDevice } from "../../shared/contracts"
+import type { ControlName, ControlTarget, DiagnosticsReport, FirmwareImage, LanDevice, MonitorConnectionInfo, MonitorControlState, MonitorDisplaySummary, MonitorInputTarget, MonitorStatus, MonitorSystem, MonitorTransport, UsbDevice } from "../../shared/contracts"
 import { connectBle } from "./ble"
+import { inputFailureReason, inputMessages } from "../../shared/input-targets"
 import { verifiedTouch } from "./wifi-provisioning"
 import { useTouchWifi } from "./use-touch-wifi"
 import { InputDeck } from "./components/input-deck"
@@ -117,6 +118,7 @@ export default function App() {
   const [displays, setDisplays] = useState<MonitorDisplaySummary[]>([])
   const [activeDisplayId, setActiveDisplayId] = useState("1")
   const [inputTargets, setInputTargets] = useState<MonitorInputTarget[]>([])
+  const [pendingInput, setPendingInput] = useState<ControlTarget | null>(null)
   const [online, setOnline] = useState(false)
   const [busy, setBusy] = useState(false)
   const [pendingControls, setPendingControls] = useState<Set<ControlName>>(() => new Set())
@@ -127,14 +129,16 @@ export default function App() {
   }, [tab])
   const pendingCountRef = useRef(0)
   const controlRequestsRef = useRef<Record<ControlName, number>>({ brightness: 0, volume: 0, mute: 0, input: 0 })
+  const inputFeedbackRef = useRef(0)
   const initializedRef = useRef(false)
-  const [message, setMessage] = useState("")
+  const [notice, setNotice] = useState({ message: "" })
+  const setMessage = useCallback((message: string) => setNotice({ message }), [])
   const [refreshing, setRefreshing] = useState(false)
   useEffect(() => {
-    if (!message) return
+    if (!notice.message) return
     const timeout = window.setTimeout(() => setMessage(""), 4200)
     return () => window.clearTimeout(timeout)
-  }, [message])
+  }, [notice, setMessage])
   const [usb, setUsb] = useState<UsbDevice[]>([])
   const [usbDetecting, setUsbDetecting] = useState(false)
   const [lanSnapshot, setLanDevices] = useState<LanDevice[]>([])
@@ -147,7 +151,8 @@ export default function App() {
   const [bleName, setBleName] = useState("")
   const [bleConnecting, setBleConnecting] = useState(false)
   const [blePrepared, setBlePrepared] = useState(false)
-  const [verifiedChip, setVerifiedChip] = useState("")
+  const [firmwareMessage, setFirmwareMessage] = useState("")
+  const [flashing, setFlashing] = useState(false)
   const [firmware, setFirmware] = useState<FirmwareImage | null>(null)
   const [diagnostics, setDiagnostics] = useState<DiagnosticsReport | null>(null)
   useEffect(() => window.azoria.desktop.onMessage(setMessage), [])
@@ -157,44 +162,39 @@ export default function App() {
     if (!developerMode && tab === "developer") setTab("touch")
   }, [developerMode, tab])
 
+  const applySnapshot = useCallback((next: MonitorControlState) => {
+    setStatus(next.status)
+    setConnection(next.connection)
+    setActiveDisplayId(next.connection.displayId)
+    setInputTargets(next.targets)
+    setDisplays(next.displays)
+    setOnline(next.ready && next.connection.transport !== "unavailable")
+  }, [])
   const refresh = useCallback(async (notify = false) => {
     try {
-      await window.azoria.monitor.status()
+      if (notify) await window.azoria.monitor.listDisplays()
+      // Even without an active DDC channel, the inventory knows which
+      // inputs are absent and can give a useful answer on the first click.
+      await window.azoria.monitor.status().catch(() => undefined)
       const next = await window.azoria.monitor.controlState()
       if (pendingCountRef.current || editingRef.current) return
-      setStatus(next.status)
-      setConnection(next.connection)
-      setActiveDisplayId(next.connection.displayId)
-      setInputTargets(next.targets)
-      setOnline(next.connection.transport !== "unavailable")
-      if (notify) setMessage(next.connection.transport !== "unavailable" ? "显示器已连接" : "未检测到可用显示器")
+      applySnapshot(next)
+      if (notify) setMessage(next.ready && next.connection.transport !== "unavailable" ? "显示器已连接" : "未检测到可用显示器")
     }
     catch (error) {
       if (pendingCountRef.current) return
       setOnline(false)
       if (notify) setMessage(error instanceof Error ? error.message : "显示器未连接")
     }
-  }, [])
-  const refreshDisplays = useCallback(async () => {
-    try {
-      const next = await window.azoria.monitor.listDisplays()
-      setDisplays(next.displays)
-      setActiveDisplayId(next.activeDisplayId)
-    }
-    catch { /* DDC/CI enumeration is retried when the display page refreshes. */ }
-  }, [])
+  }, [applySnapshot, setMessage])
   const refreshSnapshot = useCallback(async () => {
     try {
       const next = await window.azoria.monitor.controlState()
       if (pendingCountRef.current || editingRef.current) return
-      setStatus(next.status)
-      setConnection(next.connection)
-      setActiveDisplayId(next.connection.displayId)
-      setInputTargets(next.targets)
-      setOnline(next.connection.transport !== "unavailable")
+      applySnapshot(next)
     }
     catch { /* The background loop will retry the next DDC/CI read. */ }
-  }, [])
+  }, [applySnapshot])
   const detectUsb = useCallback(async (notify = true) => {
     if (detectingRef.current) return
     detectingRef.current = true
@@ -204,7 +204,6 @@ export default function App() {
       setUsb(devices)
       setSelectedUsb(current => verifiedTouch(devices, current)?.path
         ?? devices.find(device => device.path === current)?.path ?? devices[0]?.path ?? "")
-      setVerifiedChip("")
       const verified = devices.filter(device => device.verified)
       if (notify) setMessage(verified.length ? `已识别 ${verified.length} 台 Touch` : "未检测到可用的 Touch USB 连接")
     } catch (error) {
@@ -257,18 +256,18 @@ export default function App() {
   useEffect(() => {
     if (!initializedRef.current) {
       initializedRef.current = true
-      void refresh()
-      void refreshDisplays()
+      // The main process owns startup detection, hotplug and periodic DDC
+      // reads. Reopening the window must not queue another hardware sweep.
+      void refreshSnapshot()
       void detectUsb(false)
       void discoverLan()
     }
     const statusTimer = window.setInterval(() => {
       if (!editingRef.current && pendingCountRef.current === 0) void refreshSnapshot()
     }, 2000)
-    const connectionTimer = window.setInterval(() => { if (!editingRef.current && pendingCountRef.current === 0) void refresh() }, 30000)
     const lanTimer = window.setInterval(() => void refreshLan(), 2000)
-    return () => { window.clearInterval(statusTimer); window.clearInterval(connectionTimer); window.clearInterval(lanTimer) }
-  }, [refresh, refreshDisplays, detectUsb, discoverLan, refreshLan, refreshSnapshot])
+    return () => { window.clearInterval(statusTimer); window.clearInterval(lanTimer) }
+  }, [detectUsb, discoverLan, refreshLan, refreshSnapshot])
 
   useEffect(() => {
     if (tab !== "diagnostics") return
@@ -300,29 +299,45 @@ export default function App() {
   }, [tab])
 
   const setControl = async (control: ControlName, value: number | boolean | ControlTarget) => {
+    const target = control === "input" ? inputTargets.find(item => item.input === value) : undefined
+    if (control === "input") {
+      if (!target || target.action === "unavailable") {
+        // An earlier valid command can still complete. Its cleanup must run,
+        // but its reply must not replace feedback for this newer tap.
+        inputFeedbackRef.current++
+        setMessage(target?.reason ? inputMessages[target.reason] : "正在检测显示器")
+        return
+      }
+      if (pendingInput === value || (!pendingInput && online && target.action === "select-display" &&
+          target.displayId === activeDisplayId && status.input === value)) return
+      inputFeedbackRef.current++
+      setPendingInput(target.input)
+      setMessage("")
+    }
+    const feedback = inputFeedbackRef.current
     const request = ++controlRequestsRef.current[control]
     pendingCountRef.current++
     setPendingControls((current) => new Set(current).add(control))
-    if (control === "input") setMessage("正在发送输入源切换指令")
     try {
       const next = await window.azoria.monitor.control({ control, value, final: true })
       if (request !== controlRequestsRef.current[control]) return
-      setStatus((current) => ({ ...current, [control]: next[control] }))
-      if (control === "input") {
-        const nextState = await window.azoria.monitor.controlState()
-        if (request !== controlRequestsRef.current[control]) return
-        setStatus(nextState.status)
-        setConnection(nextState.connection)
-        setInputTargets(nextState.targets)
-        setActiveDisplayId(nextState.connection.displayId)
-      }
+      if (control !== "input") setStatus((current) => ({ ...current, [control]: next[control] }))
       setOnline(true)
-      setMessage(control === "input" ? "已发送输入源切换指令" : "已保存到显示器")
+      if (control !== "input") setMessage("已保存到显示器")
+      else if (feedback === inputFeedbackRef.current && next.input === value) setMessage(target?.action === "select-display" ? `已选择 ${target.displayName}` : "已发送输入源切换指令")
     }
-    catch (error) { if (request === controlRequestsRef.current[control]) setMessage(error instanceof Error ? error.message : "控制失败") }
+    catch (error) {
+      if (request !== controlRequestsRef.current[control] || (control === "input" && feedback !== inputFeedbackRef.current)) return
+      const reason = control === "input" && inputFailureReason(error)
+      setMessage(reason ? inputMessages[reason] : error instanceof Error ? error.message.replace(/^Error invoking remote method 'monitor:control': Error: /, "") : "控制失败")
+    }
     finally {
       pendingCountRef.current = Math.max(0, pendingCountRef.current - 1)
       if (request === controlRequestsRef.current[control]) {
+        if (control === "input") {
+          setPendingInput(null)
+          void refreshSnapshot()
+        }
         setPendingControls((current) => { const next = new Set(current); next.delete(control); return next })
       }
     }
@@ -349,9 +364,32 @@ export default function App() {
     void window.azoria.device.selectFirmware().then((selected) => {
       if (selected) {
         setFirmware(selected)
+        setFirmwareMessage("")
         setMessage(`已选择固件 ${selected.version}`)
       }
     }).catch((error) => setMessage(error instanceof Error ? error.message : "固件选择失败"))
+  }
+
+  const updateFirmware = async () => {
+    if (!selectedDevice || !firmware || usbLocked || changingTouchMode || touchFollowMode !== false) return
+    setBusy(true)
+    setFlashing(true)
+    setFirmwareMessage("正在核验设备、备份并更新应用。请保持 USB 连接，不要退出桌面端。")
+    try {
+      const result = await window.azoria.device.flash(selectedDevice.path, firmware.path, firmware.sha256, selectedDevice.serialNumber)
+      const summary = result.reconnected ? "固件已校验，Touch 已重新连接" : "固件已校验，尚未确认 Touch 重启，请重新检测 USB"
+      setFirmwareMessage(`${summary}（${result.slot}）。本地备份保存在 ${result.backupDirectory}`)
+      setMessage(summary)
+      await detectUsb(false)
+      void discoverLan()
+    } catch (error) {
+      const message = error instanceof Error ? error.message.replace(/^Error invoking remote method 'device:flash': Error: /, "") : "身份校验或刷写失败"
+      setFirmwareMessage(message)
+      setMessage(message.split("\n", 1)[0] || "固件更新未确认")
+    } finally {
+      setFlashing(false)
+      setBusy(false)
+    }
   }
 
   const locked = busy || pendingControls.size > 0
@@ -361,7 +399,7 @@ export default function App() {
   }
   const reload = async () => {
     setRefreshing(true)
-    try { await Promise.all([refresh(true), refreshDisplays()]) }
+    try { await refresh(true) }
     finally { setRefreshing(false) }
   }
   return <Tabs value={tab} onValueChange={setTab} className="desktop-shell" data-mac={navigator.platform.startsWith("Mac")}>
@@ -406,7 +444,7 @@ export default function App() {
           </Dialog>
         </div>
         <InputDeck current={status.input} displayId={activeDisplayId} targets={inputTargets} online={online}
-          pending={pendingControls.has("input")} disabled={busy || [...pendingControls].some(control => control !== "input")}
+          pending={pendingInput} disabled={busy || [...pendingControls].some(control => control !== "input")}
           onSelect={value => void setControl("input", value)} />
         <div className="metric-grid">
           <MetricSlider {...sliderProps} icon={<Sun />} label="亮度" value={status.brightness} onCommit={value => void setControl("brightness", value)} />
@@ -446,7 +484,7 @@ export default function App() {
             <h1>AZORIA Touch</h1>
             <div className="flex items-center gap-3">
               <Label htmlFor="touch-follow-mode">跟随模式</Label>
-              <Switch id="touch-follow-mode" checked={touchFollowMode === true} disabled={touchFollowMode === null || changingTouchMode} onCheckedChange={value => void changeTouchMode(value)} />
+              <Switch id="touch-follow-mode" checked={touchFollowMode === true} disabled={touchFollowMode === null || changingTouchMode || flashing} onCheckedChange={value => void changeTouchMode(value)} />
             </div>
           </header>
           <p className="page-note">开启跟随模式后，本机不再连接 Touch，仍可使用信息岛和显示器控制。切换模式会重启 YangCi。</p>
@@ -454,7 +492,7 @@ export default function App() {
             <div className="panel-pair">
               <Card><CardHeader><CardTitle><Tablet />设备连接</CardTitle></CardHeader><CardContent className="space-y-4">
                 {usb.filter(device => device.verified).length > 1 && <Select value={touch?.path} disabled={usbLocked}
-                  onValueChange={path => { wifi.resetConfirmation(); setSelectedUsb(path); setVerifiedChip("") }}>
+                  onValueChange={path => { wifi.resetConfirmation(); setSelectedUsb(path); setFirmwareMessage("") }}>
                   <SelectTrigger aria-label="选择要配置的 Touch"><SelectValue /></SelectTrigger>
                   <SelectContent>{usb.filter(device => device.verified).map(device =>
                     <SelectItem key={device.path} value={device.path}>{device.name}</SelectItem>)}</SelectContent>
@@ -549,9 +587,52 @@ export default function App() {
           <header className="page-heading"><h1>开发者工具</h1>
             <Button variant="outline" size="sm" onClick={() => setTab("diagnostics")}><Activity />查看诊断</Button>
           </header>
-          <Card><CardHeader><CardTitle className="flex items-center gap-2"><Cable />固件刷写</CardTitle><CardDescription>仅识别 Espressif 设备，写入前会校验 ESP32-S3 芯片、MAC 地址与固件。</CardDescription></CardHeader><CardContent className="space-y-4">{usb.length > 1 && <Select value={selectedUsb} disabled={usbLocked} onValueChange={(value) => { setSelectedUsb(value); setVerifiedChip("") }}><SelectTrigger aria-label="选择刷写设备"><SelectValue /></SelectTrigger><SelectContent>{usb.map((device) => <SelectItem key={device.path} value={device.path}>{device.name}</SelectItem>)}</SelectContent></Select>}{selectedDevice ? <div className="rounded-lg border border-white/10 bg-black p-4 text-sm text-zinc-400"><div className="flex items-center justify-between gap-3"><p className="text-white">{selectedDevice.name}</p><Badge variant="outline" className="border-white/10">{verifiedChip || (selectedDevice.verified ? "USB 身份已验证" : "ESP32-S3 候选设备")}</Badge></div><p className="mt-2 font-mono text-xs">{selectedDevice.path}</p></div> : <div className="rounded-lg border border-dashed border-white/10 p-8 text-center text-sm text-zinc-500">没有可刷写的 AZORIA Touch</div>}<div className="flex flex-wrap gap-3"><Button variant="outline" className="min-w-0 flex-1" onClick={selectFirmware}><FileUp />{firmware ? `${firmware.name} · ${firmware.version}` : "选择固件"}</Button><AlertDialog><AlertDialogTrigger asChild><Button disabled={touchFollowMode !== false || !selectedUsb || !firmware || usbLocked}><Zap />刷写固件</Button></AlertDialogTrigger><AlertDialogContent><AlertDialogHeader><AlertDialogTitle>刷写 AZORIA Touch {firmware?.version}？</AlertDialogTitle><AlertDialogDescription>目标 {verifiedChip || "ESP32-S3"}，固件校验通过后写入。</AlertDialogDescription></AlertDialogHeader><AlertDialogFooter><AlertDialogCancel>取消</AlertDialogCancel><AlertDialogAction onClick={() => { if (!firmware) return; setBusy(true); void window.azoria.device.verifyUsb(selectedUsb).then((identity) => { setVerifiedChip(identity.chip); return window.azoria.device.flash(selectedUsb, firmware.path, firmware.sha256) }).then(() => { setMessage("固件刷写完成"); void detectUsb(); void discoverLan() }).catch((error) => setMessage(error instanceof Error ? error.message : "身份校验或刷写失败")).finally(() => setBusy(false)) }}>校验并开始刷写</AlertDialogAction></AlertDialogFooter></AlertDialogContent></AlertDialog></div></CardContent></Card>
+          <Card>
+            <CardHeader>
+              <CardTitle className="flex items-center gap-2"><Cable />固件刷写</CardTitle>
+              <CardDescription>核对 ESP32-S3 身份、固件和启动分区，备份后仅更新当前应用。</CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-4">
+              {usb.length > 1 && <Select value={selectedUsb} disabled={usbLocked} onValueChange={value => { setSelectedUsb(value); setFirmwareMessage("") }}>
+                <SelectTrigger aria-label="选择刷写设备"><SelectValue /></SelectTrigger>
+                <SelectContent>{usb.map(device => <SelectItem key={device.path} value={device.path}>{device.name}</SelectItem>)}</SelectContent>
+              </Select>}
+              {selectedDevice ? <div className="rounded-lg border border-white/10 bg-black p-4 text-sm text-zinc-400">
+                <div className="flex items-center justify-between gap-3">
+                  <p className="text-white">{selectedDevice.name}</p>
+                  <Badge variant="outline" className="border-white/10">{selectedDevice.verified ? "USB 身份已验证" : "ESP32-S3 候选设备"}</Badge>
+                </div>
+                <p className="mt-2 font-mono text-xs">{selectedDevice.path}</p>
+              </div> : <div className="rounded-lg border border-dashed border-white/10 p-8 text-center text-sm text-zinc-500">没有可刷写的 AZORIA Touch</div>}
+              <div className="flex flex-wrap gap-3">
+                <Button variant="outline" disabled={usbLocked} className="min-w-0 flex-1" onClick={selectFirmware}>
+                  <FileUp /><span className="truncate">{firmware ? `${firmware.name} · ${firmware.version}` : "选择固件"}</span>
+                </Button>
+                <AlertDialog>
+                  <AlertDialogTrigger asChild>
+                    <Button disabled={touchFollowMode !== false || changingTouchMode || !selectedDevice || !firmware || usbLocked}>
+                      <Zap />{flashing ? "正在刷写" : "刷写固件"}
+                    </Button>
+                  </AlertDialogTrigger>
+                  <AlertDialogContent>
+                    <AlertDialogHeader>
+                      <AlertDialogTitle>为 {selectedDevice?.name} 刷写固件 {firmware?.version}？</AlertDialogTitle>
+                      <AlertDialogDescription>
+                        {!selectedDevice?.verified && "未收到 Touch 身份回复，请确认这是需要恢复的目标板。"}
+                        将备份启动区域和当前应用，再核对启动分区并刷写。小屏会重启，请保持供电和 USB 连接。备份包含设备配置，请妥善保管。
+                      </AlertDialogDescription>
+                    </AlertDialogHeader>
+                    <AlertDialogFooter><AlertDialogCancel>取消</AlertDialogCancel>
+                      <AlertDialogAction onClick={() => void updateFirmware()}>校验、备份并刷写</AlertDialogAction>
+                    </AlertDialogFooter>
+                  </AlertDialogContent>
+                </AlertDialog>
+              </div>
+              {firmwareMessage && <p role="status" className="whitespace-pre-line break-all text-sm text-zinc-400">{firmwareMessage}</p>}
+            </CardContent>
+          </Card>
         </TabsContent>}
     </main>
-    {message && <div className="desktop-notice" role="status">{message}</div>}
+    {notice.message && <div className="desktop-notice" role="status">{notice.message}</div>}
   </Tabs>
 }

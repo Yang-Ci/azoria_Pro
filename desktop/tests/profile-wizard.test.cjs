@@ -1,17 +1,6 @@
 const assert = require('node:assert/strict')
 const { test } = require('node:test')
-const { readFileSync } = require('node:fs')
-const path = require('node:path')
-const Module = require('node:module')
-
-const filename = path.resolve(__dirname, '../src/main/monitor.ts')
-const compiled = new Module(filename, module)
-compiled.paths = module.paths
-const { transformSync } = require('esbuild')
-compiled._compile(transformSync(readFileSync(filename, 'utf8'), {
-  loader: 'ts', format: 'cjs', target: 'node20',
-}).code, filename)
-const { MonitorController } = compiled.exports
+const { MonitorController } = require('./load-monitor.cjs')
 
 const lgProfile = {
   id: 'lg-32uq85r',

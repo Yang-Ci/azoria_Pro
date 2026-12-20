@@ -2,16 +2,7 @@ const assert = require('node:assert/strict')
 const { test } = require('node:test')
 const { readFileSync } = require('node:fs')
 const path = require('node:path')
-const Module = require('node:module')
-
-const filename = path.resolve(__dirname, '../src/main/monitor.ts')
-const compiled = new Module(filename, module)
-compiled.paths = module.paths
-const { transformSync } = require('esbuild')
-compiled._compile(transformSync(readFileSync(filename, 'utf8'), {
-  loader: 'ts', format: 'cjs', target: 'node20',
-}).code, filename)
-const { MonitorController } = compiled.exports
+const { MonitorController } = require('./load-monitor.cjs')
 
 function mockSystemDisplayInventory(monitor) {
   const original = monitor.command.bind(monitor)
@@ -546,17 +537,35 @@ test('shortcuts automatically select the connected USB-C display without writing
   const { monitor, writes } = automaticTargetFixture()
   await monitor.detect(true)
   const state = monitor.controlState()
+  assert.equal(state.ready, false, 'initial placeholder slider values are not readings')
   assert.equal(state.targets.find(target => target.input === 'usbc').displayId, 'portable')
   assert.equal(state.targets.find(target => target.input === 'dp1').displayId, 'desktop')
   const status = await monitor.control({ control: 'input', value: 'usbc' }, 'touch')
   assert.equal(monitor.connectionSnapshot().displayId, 'portable')
   assert.equal(status.input, 'usbc')
   assert.equal(status.brightness, 78)
+  assert.equal(monitor.controlState().ready, true)
   assert.deepEqual(writes, [])
   assert.equal((await monitor.status()).input, 'usbc')
   assert.equal((await monitor.status()).brightness, 78)
   await monitor.control({ control: 'brightness', value: 42 }, 'touch')
   assert.equal(writes[0].id, 'portable')
+})
+
+test('a display removed while the dropdown is open cannot leave its old input or route selected', async () => {
+  const { monitor, disconnect, writes } = automaticTargetFixture()
+  await monitor.detect(true)
+  await monitor.control({ control: 'input', value: 'usbc' })
+  assert.equal(monitor.controlState().connection.displayId, 'portable')
+  disconnect()
+  await assert.rejects(monitor.selectDisplay('portable'), /显示器不存在/)
+  const next = monitor.controlState()
+  assert.equal(next.connection.displayId, 'desktop')
+  assert.equal(next.targets.find(t => t.input === 'usbc').reason, 'no-device')
+  assert.equal(monitor.inputDetection.has('portable'), false)
+  assert.equal((await monitor.status()).input, 'hdmi2')
+  await monitor.control({ control: 'brightness', value: 41, final: true })
+  assert.deepEqual(writes, [{ id: 'desktop', vcp: 16, value: 41 }])
 })
 
 test('DP and HDMI shortcuts return to the screen advertising those inputs', async () => {
@@ -568,6 +577,31 @@ test('DP and HDMI shortcuts return to the screen advertising those inputs', asyn
   assert.deepEqual(writes, [{ id: 'desktop', vcp: 96, value: 15 }])
   await monitor.control({ control: 'input', value: 'hdmi2' }, 'touch')
   assert.deepEqual(writes.at(-1), { id: 'desktop', vcp: 96, value: 18 })
+})
+
+test('a write alone never marks the requested socket connected and an unchanged source recovers on the first idle poll', async () => {
+  const { monitor, writes } = automaticTargetFixture()
+  const original = monitor.sidecar
+  let physical = 18
+  monitor.sidecar = async request => request.operation === 'get' && request.vcp === 96
+    ? { current: physical } : original(request)
+  await monitor.detect(true)
+  const target = input => monitor.controlState().targets.find(t => t.input === input)
+  await monitor.control({ control: 'input', value: 'dp1' })
+  assert.equal(target('dp1').action, 'switch-input')
+  await monitor.control({ control: 'input', value: 'dp1' })
+  assert.equal(writes.length, 1)
+  monitor.inputSettleUntil = Date.now() - 1
+  await monitor.readFastStatus()
+  assert.equal(monitor.snapshot().input, 'hdmi2')
+  assert.equal(target('hdmi2').action, 'select-display')
+  assert.equal(target('dp1').action, 'switch-input')
+  await monitor.control({ control: 'input', value: 'dp1' })
+  physical = 15
+  monitor.inputSettleUntil = Date.now() - 1
+  await monitor.readFastStatus()
+  assert.equal(target('dp1').action, 'select-display')
+  assert.equal(monitor.snapshot().input, 'dp1')
 })
 
 test('unchanged kernel topology bypasses enumeration and expired capability queries', async () => {
@@ -592,7 +626,7 @@ test('changed kernel topology invalidates routes and rejects a disconnected shor
   await monitor.detect(true)
   disconnect()
   topology = 'portable-unplugged'
-  await assert.rejects(monitor.control({ control: 'input', value: 'usbc' }), /匹配的显示器/)
+  await assert.rejects(monitor.control({ control: 'input', value: 'usbc' }), /该通道暂时没有设备/)
   assert.deepEqual(writes, [])
   assert.equal(monitor.inputDetection.has('portable'), false)
 })
@@ -621,8 +655,109 @@ test('disconnected USB-C targets do not fall through to another monitor', async 
   const { monitor, writes, disconnect } = automaticTargetFixture()
   await monitor.detect(true)
   disconnect()
-  await assert.rejects(monitor.control({ control: 'input', value: 'usbc' }), /匹配的显示器/)
+  await assert.rejects(monitor.control({ control: 'input', value: 'usbc' }), /该通道暂时没有设备/)
   assert.deepEqual(writes, [])
+})
+
+test('an internal-only laptop never probes or writes external inputs, including after a stale Windows selection', async () => {
+  const monitor = new MonitorController('Generic PnP Monitor')
+  mockSystemDisplayInventory(monitor)
+  monitor.profiles = [internalPanelProfile, fallbackProfile]
+  const panel = { display: 1, id: 'internal-panel:DISPLAY\\AUO\\UID_0', driver: 'wmi', transport: 'internal-panel', system: 'windows' }
+  const operations = []
+  monitor.sidecar = async request => {
+    operations.push(request)
+    if (request.operation === 'enumerate') return [panel]
+    if (request.operation === 'probe') throw new Error('No HID')
+    if (request.operation === 'get' && request.transport === 'internal-panel') return { current: 32 }
+    throw new Error('Unexpected external control')
+  }
+  await monitor.detect(true)
+  await monitor.readStatus(true)
+  const state = monitor.controlState()
+  assert.equal(state.displays.length, 1)
+  assert.equal(state.connection.displayId, panel.id)
+  assert.equal(state.status.input, 'internal')
+  for (const input of ['dp1', 'hdmi1', 'hdmi2', 'usbc']) {
+    assert.equal(state.targets.find(t => t.input === input).reason, 'no-device')
+    await assert.rejects(monitor.control({ control: 'input', value: input }, 'touch'),
+      { message: '该通道暂时没有设备', reason: 'no-device' })
+  }
+  assert.equal(monitor.snapshot().input, 'internal')
+  assert.equal(operations.filter(r => r.operation === 'set' || r.operation === 'input_info' || r.transport === 'native-ddc').length, 0)
+  if (process.platform === 'win32') assert.ok(operations.filter(r => r.operation === 'get').every(r => r.display_id === panel.id))
+})
+
+test('empty inventory rejects every shortcut without writing even with an old cached route', async () => {
+  const { monitor, writes } = automaticTargetFixture()
+  await monitor.detect(true)
+  await monitor.readStatus(true)
+  const original = monitor.sidecar
+  monitor.sidecar = async request => {
+    if (request.operation === 'enumerate') return []
+    if (request.operation === 'get') throw new Error('screen unplugged')
+    return original(request)
+  }
+  for (const value of ['hdmi1', 'hdmi2', 'dp1', 'usbc', 'internal']) {
+    await assert.rejects(monitor.control({ control: 'input', value }), { reason: 'no-device' })
+  }
+  assert.equal(monitor.hasStatus(), false)
+  assert.equal(monitor.connectionSnapshot().transport, 'unavailable')
+  assert.deepEqual(monitor.controlState().displays, [])
+  assert.deepEqual(writes, [])
+})
+
+test('unplugging the active screen falls back and a later hotplug restores the shortcut', async () => {
+  const { monitor, writes } = automaticTargetFixture()
+  await monitor.detect(true)
+  await monitor.control({ control: 'input', value: 'usbc' })
+  const original = monitor.sidecar
+  monitor.sidecar = async request => {
+    const result = await original(request)
+    return request.operation === 'enumerate'
+      ? result.filter(d => d.id !== 'portable').map((d, i) => ({ ...d, display: i + 1 })) : result
+  }
+  await assert.rejects(monitor.control({ control: 'input', value: 'usbc' }), { reason: 'no-device' })
+  const state = monitor.controlState()
+  assert.equal(state.connection.displayId, 'desktop')
+  assert.equal(state.targets.find(t => t.input === 'usbc').reason, 'no-device')
+  assert.deepEqual(state.displays.map(d => d.id), ['desktop', 'panel'])
+  monitor.sidecar = original
+  monitor.lastControlAt = 0
+  await monitor.refreshDisplayTopology()
+  assert.equal(monitor.controlState().targets.find(t => t.input === 'usbc').displayId, 'portable')
+  await monitor.control({ control: 'input', value: 'usbc' })
+  assert.equal(monitor.connectionSnapshot().displayId, 'portable')
+  assert.deepEqual(writes, [])
+})
+
+test('an unmapped VCP value cannot turn the default USB-C tile into a connected device', async () => {
+  const { monitor } = fixture()
+  const original = monitor.sidecar
+  monitor.sidecar = async request => request.operation === 'input_info'
+    ? { current: 244, supported: true, values: [17] } : original(request)
+  await monitor.detect(true)
+  await monitor.readStatus(true)
+  assert.equal(monitor.controlState().targets.find(t => t.input === 'usbc').reason, 'no-device')
+  assert.equal(monitor.inputDetection.get('stable-1').current, undefined)
+})
+
+test('unknown input encodings remain manually switchable and sleeping external screens never wake via a shortcut', async () => {
+  const { monitor, writes } = automaticTargetFixture()
+  const original = monitor.sidecar
+  monitor.sidecar = async request => request.operation === 'input_info' && request.display === 1
+    ? { current: 18, supported: true, values: [244] } : original(request)
+  await monitor.detect(true)
+  assert.equal(monitor.controlState().targets.find(t => t.input === 'hdmi1').action, 'switch-input')
+  await monitor.control({ control: 'input', value: 'hdmi1' })
+  assert.equal(writes.length, 1)
+  await monitor.control({ control: 'input', value: 'internal' })
+  monitor.setExternalPowerOff(true)
+  const states = monitor.controlState().targets
+  assert.equal(states.find(t => t.input === 'hdmi1').reason, 'asleep')
+  assert.equal(states.find(t => t.input === 'internal').action, 'select-display')
+  await assert.rejects(monitor.control({ control: 'input', value: 'hdmi1' }), { reason: 'asleep' })
+  assert.equal(writes.length, 1)
 })
 
 test('automatic routing survives enumeration reordering and an internal-panel selection', async () => {
@@ -702,7 +837,7 @@ test('a cached Touch target still detects connector changes and rejects a discon
   await monitor.control({ control: 'input', value: 'internal' }, 'touch')
   monitor.sidecar = sidecar
   disconnect()
-  await assert.rejects(monitor.control({ control: 'input', value: 'usbc' }, 'touch'), /匹配的显示器/)
+  await assert.rejects(monitor.control({ control: 'input', value: 'usbc' }, 'touch'), /该通道暂时没有设备/)
   assert.deepEqual(writes, [])
 })
 

@@ -92,6 +92,13 @@ test('Wi-Fi and BLE status publish the saved direction and preserve sleep settin
   const { LanController } = loadBundled('main/lan.ts')
   const { handleRequest } = loadBundled('renderer/src/ble.ts', '\nexport { handleRequest }')
   const monitor = { snapshot: () => ({ brightness: 50, volume: 20, mute: false, input: 'usbc' }), hasStatus: () => true }
+  monitor.controlState = () => ({ status: monitor.snapshot(), targets: [
+    { input: 'internal', action: 'select-display' },
+    { input: 'hdmi2', action: 'unavailable', reason: 'ambiguous' },
+    { input: 'dp1', action: 'switch-input' },
+    { input: 'usbc', action: 'unavailable', reason: 'asleep' },
+    { input: 'hdmi1', action: 'unavailable', reason: 'no-device' },
+  ] })
   const sleep = { settings: () => ({ enabled: true, startMinutes: 1380, endMinutes: 420, active: false }) }
   const lan = new LanController('rotation-test', monitor, undefined, undefined, sleep, undefined, undefined, undefined, manager)
   lan.refreshMaster = () => 'rotation-test'
@@ -109,6 +116,7 @@ test('Wi-Fi and BLE status publish the saved direction and preserve sleep settin
     })
     assert.equal(wifi.touchRotationDegrees, degrees)
     assert.equal(wifi.touchSleepEnabled, true)
+    assert.equal(wifi.touchInputTargets, '?0az1')
     const status = await lan.relayStatus()
     assert.equal(status.touchRotationDegrees, degrees)
     let wire
@@ -131,6 +139,24 @@ test('Wi-Fi and BLE status publish the saved direction and preserve sleep settin
   assert.equal(iconReply.split('|')[19], 'lmwd')
   assert.equal(iconReply.split('|').length, 21)
   assert.ok(Buffer.byteLength(iconReply) <= 244)
+  const exchange = async (request, targets) => {
+    let reply
+    await handleRequest(request + '|' + sign(request), {
+      writeValueWithResponse: async bytes => { reply = new TextDecoder().decode(bytes) },
+    }, async () => ({ ...(await lan.relayStatus()), wallpaperHash: 'f'.repeat(64), wallpaperSize: 31000000,
+      touchInputIcons: 'lmwd', ...(targets ? { touchInputTargets: targets } : {}) }),
+    async () => { throw new Error("Error invoking remote method 'monitor:relay-control': Error: 该通道暂时没有设备") }, async () => {})
+    const fields = reply.split('|')
+    assert.equal(fields.at(-1), sign(fields.slice(0, -1).join('|')))
+    assert.ok(Buffer.byteLength(reply) <= 244)
+    return fields
+  }
+  const extended = await exchange('Q|0123456789abcdef|4294967295|S3')
+  assert.equal(extended.length, 22)
+  assert.deepEqual(extended.slice(18, 21), ['270', 'lmwd', '?0az1'])
+  assert.equal((await exchange('Q|0123456789abcdef|1240|S3', 'invalid'))[20], '?????')
+  const missing = await exchange('Q|0123456789abcdef|1241|C|input|hdmi1|1')
+  assert.deepEqual(missing.slice(3, -1), ['E', 'no-device'])
   const legacy = new LanController('legacy', monitor)
   t.after(() => legacy.stop())
   await legacy.handleHttp({ method: 'GET', url: '/v1/status', socket: { remoteAddress: '192.168.1.99' } }, {

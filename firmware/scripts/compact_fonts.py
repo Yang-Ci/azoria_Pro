@@ -3,6 +3,7 @@
 Keep the compressed bitmap verbatim. Each window is a standard LVGL fallback
 font pointing into that same array. No font converter is needed at build time.
 """
+import os
 import re
 from pathlib import Path
 
@@ -79,9 +80,22 @@ def font_source(path, build):
 
 def build_font(env, node):
     target = font_source(Path(node.srcnode().get_abspath()), Path(env.subst("$BUILD_DIR")))
-    return env.Object(str(target))[0]
+    return env.File(str(target))
 
 
 if "Import" in globals():
     Import("env")
-    env.AddBuildMiddleware(build_font, "*/ui/assets/azoria_font_zh_*.c")
+    font_pattern = "*/ui/assets/azoria_font_zh_*.c"
+    if os.name == "nt":
+        # pioarduino's Windows include shortener wraps early callbacks and
+        # discards their source substitutions. Insert the generated source
+        # immediately before that wrapper, after the framework is configured.
+        process_project_deps = env.ProcessProjectDeps
+
+        def build_project(env):
+            env.Prepend(__PIO_BUILD_MIDDLEWARES=[(build_font, font_pattern)])
+            return process_project_deps()
+
+        env.AddMethod(build_project, "ProcessProjectDeps")
+    else:
+        env.AddBuildMiddleware(build_font, font_pattern)

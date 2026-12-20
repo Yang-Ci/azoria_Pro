@@ -39,14 +39,19 @@ imported monitor profiles. External-monitor audio and input support depend on
 the monitor. For Windows / Linux internal-panel targets, volume and mute control
 the system's default playback device, including headphones.
 
-Shortcuts automatically select the display currently using that input, or a
-display reporting support for it. Each button shows its target. Selecting an
-already connected screen changes the control target without writing its input
-source; AZORIA Touch uses the same routing without a firmware update. Detection
-uses reported inputs, capabilities, and connection information rather than fixed
-monitor models. USB-C can appear as DisplayPort in the OS, so kernel Type-C
-associations or advertised connection labels are used when available. If device
-information is missing or multiple screens match, choose a display explicitly.
+Selecting a screen already using an input changes the control target without
+writing to the monitor. Windows matches internal panels by device instance to
+avoid duplicate entries. The list updates when you connect or unplug a screen.
+If several displays match, choose one in the display picker. USB-C can appear
+as DisplayPort, so YangCi uses kernel Type-C associations and connection labels
+when available.
+
+Tapping a shortcut with no matching device shows a notice and keeps the current
+selection. Some monitors report supported inputs without reporting whether a
+cable is present. These inputs remain available for manual switching. YangCi
+checks the actual input at the first idle poll after the switch. Wake sleeping
+external displays from the Power page. Update both Desktop and Touch for
+immediate missing-device feedback on the touchscreen.
 
 ### Linked brightness, computer status, and background operation
 
@@ -161,6 +166,11 @@ Its license and asset notices ship with the component.
 **If the scan stalls**, YangCi stops waiting after 15 seconds without progress. A retry or a network result from Touch resets the timer. If USB disconnects or Touch restarts during the scan, reconnect the cable if needed, wait for Touch to start, then select **Detect USB again** and rescan. If Touch is still handling the previous request, wait a moment before retrying.
 
 **Settings saved** means Touch has stored the Wi-Fi settings. **Online** means YangCi has received a fresh response from the selected screen after restart. YangCi checks the device ID first, then uses the IP address reported over USB if the ID is unavailable. If both are missing, check the connection on Touch itself.
+
+Touch now reads back new Wi-Fi and Bluetooth pairing settings before activating
+them. A failed save preserves the previous settings and skips the restart.
+Existing settings remain readable after upgrading. Downgrading may require
+setting up Wi-Fi and pairing again.
 
 YangCi searches up to four times and stops at the first matching reply. Cached entries cannot confirm a new connection. If Touch takes longer to start, leave YangCi running. The status updates automatically when the screen registers, without another save. If Touch stays offline, check for guest network restrictions or client isolation on the router.
 
@@ -547,12 +557,17 @@ and verify Wi-Fi / BLE, pairing, wallpapers, and the changed feature. Diagnose
 startup logs and port identity before trying another write; repeated erases or
 reprovisioning are not a substitute for diagnosis.
 
-The desktop Developer flasher currently writes only `0x10000`, and its tool
-paths and USB identity handling differ across platforms. Use it only after
-checking tools, identity, and the `app0` boot slot. If Windows tool discovery or
-its instance-string / MAC comparison fails, perform the independent checks
-above before using esptool; do not bypass identity checks. Routine updates do
-not use `erase-flash`, `-t erase`, filesystem upload, or full PlatformIO upload.
+The Developer page uses PlatformIO's Python and esptool 5.x to check the board,
+16 MB flash capacity, live partition table and OTA records. The desktop app
+saves the boot region, previous application and staged image in `touch-backups`
+under its user data directory. Keep these files private. The boot region includes
+device settings. An ambiguous boot slot, incomplete backup or changed image
+stops the write. The updater writes only the verified application slot, checks
+the result, and looks for the Touch USB handshake after restart.
+During the update, YangCi blocks normal close, quit and follow-mode restart
+requests. Keep power and USB connected. If writing or verification fails,
+keep the directory shown on the Developer page and check that its backups are complete.
+Avoid full erases, filesystem uploads and full PlatformIO uploads for routine updates.
 
 ### Verification and delivery
 

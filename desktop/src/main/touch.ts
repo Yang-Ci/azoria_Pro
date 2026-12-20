@@ -1,22 +1,41 @@
 import { execFile } from "node:child_process"
 import { createHash } from "node:crypto"
 import { existsSync } from "node:fs"
-import { readFile, stat } from "node:fs/promises"
+import { mkdir, mkdtemp, readFile, stat, writeFile } from "node:fs/promises"
 import { isIPv4 } from "node:net"
 import { homedir } from "node:os"
 import path from "node:path"
 import { StringDecoder } from "node:string_decoder"
 import { promisify } from "node:util"
 import { SerialPort } from "serialport"
-import type { FirmwareImage, UsbDevice, WifiProvisioning } from "../shared/contracts"
+import type { FirmwareImage, FirmwareUpdate, UsbDevice, WifiProvisioning } from "../shared/contracts"
 
 const run = promisify(execFile)
+
+function usbMac(serial?: string): string | undefined {
+  const normalized = serial?.replace(/[:-]/g, "").toLowerCase()
+  if (normalized && /^[0-9a-f]{12}$/.test(normalized)) return normalized
+}
+
+const updateErrors: Record<string, string> = {
+  chip: "目标设备不是 ESP32-S3，已停止刷写",
+  identity: "设备身份与所选 Touch 不符，已停止刷写",
+  protected: "此设备需要专用的受保护固件升级流程",
+  capacity: "未能确认 16 MB Flash，已停止刷写",
+  backup: "设备备份不完整，已停止刷写",
+  layout: "实机分区表与 Touch 不符，已停止刷写",
+  ota: "无法确认 Touch 启动分区，已停止刷写",
+  image: "待写入固件发生变化，已停止刷写",
+  write: "固件写入或校验失败，请保留备份并检查 USB 连接",
+}
 
 export class TouchManager {
   private active = false
 
   constructor(
     private readonly token: string,
+    private readonly updateTool = path.resolve("desktop/tools/touch_update.py"),
+    private readonly backupRoot = path.join(homedir(), ".azoria", "touch-backups"),
   ) {}
 
   private tools(): { python: string; esptool: string } {
@@ -79,21 +98,20 @@ export class TouchManager {
     const device = (await this.listUsb(devicePath)).find(item => item.path === devicePath)
     if (!device) throw new Error("目标不是当前检测到的 USB 设备")
     // Recovery flashing must still be able to identify an unprovisioned ESP32.
-    if (requireTouch && (!device.verified || (serialNumber && device.serialNumber !== serialNumber))) {
+    if ((requireTouch && !device.verified) || (serialNumber && device.serialNumber !== serialNumber)) {
       throw new Error("未识别到所选 Touch，请重新检测 USB 后再试")
     }
     return device
   }
 
   async verifyUsb(devicePath: string): Promise<{ chip: string; mac: string }> {
-    await this.assertDevice(devicePath)
-    const { python, esptool } = this.tools()
+    const device = await this.assertDevice(devicePath)
     let stdout = ""
     let stderr = ""
     try {
-      const result = await this.runEsptool(["--chip", "esp32s3", "--port", devicePath, "chip-id"], {
+      const result = await this.withUsb(() => this.runEsptool(["--chip", "esp32s3", "--port", devicePath, "chip-id"], {
         timeout: 20000, maxBuffer: 256 * 1024,
-      })
+      }))
       stdout = result.stdout
       stderr = result.stderr
     } catch (error) {
@@ -104,10 +122,8 @@ export class TouchManager {
     const output = `${stdout}\n${stderr}`
     if (!output.includes("Connected to ESP32-S3")) throw new Error("USB 设备不是受支持的 ESP32-S3")
     const mac = output.match(/MAC:\s+([0-9a-f:]{17})/i)?.[1]?.toUpperCase()
-    const device = (await this.listUsb(devicePath)).find((item) => item.path === devicePath)
-    const expected = device?.serialNumber?.toUpperCase()
-    const windowsInterfaceSerial = process.platform === "win32" && device?.verified
-    if (!mac || !expected || (expected !== mac && !windowsInterfaceSerial)) {
+    const expected = usbMac(device.serialNumber)
+    if (!mac || (expected ? expected !== usbMac(mac) : !device.verified)) {
       throw new Error("芯片 MAC 与 USB 身份不一致，已阻止刷写")
     }
     return { chip: "ESP32-S3", mac }
@@ -115,9 +131,10 @@ export class TouchManager {
 
   async inspectFirmware(firmwarePath: string): Promise<FirmwareImage> {
     if (path.extname(firmwarePath).toLowerCase() !== ".bin") throw new Error("请选择 .bin 固件")
-    const file = await readFile(firmwarePath)
     const details = await stat(firmwarePath)
     if (!details.isFile() || details.size < 4096 || details.size > 0x640000) throw new Error("固件大小无效")
+    const file = await readFile(firmwarePath)
+    if (file.length !== details.size) throw new Error("所选固件已发生变化")
     if (!file.includes(Buffer.from("AZORIA_TOUCH_V1")) || !file.includes(Buffer.from("AZORIA Touch"))) {
       throw new Error("不是 AZORIA Touch 固件")
     }
@@ -128,7 +145,8 @@ export class TouchManager {
       })
       output = `${result.stdout}\n${result.stderr}`
     } catch { throw new Error("固件镜像校验失败") }
-    if (!/Detected image type:\s*ESP32-S3/i.test(output) || !/Checksum:.*\(valid\)/i.test(output)) {
+    if (!/Detected image type:\s*ESP32-S3\b/i.test(output) || !/Checksum:.*\(valid\)/i.test(output) ||
+        (/Validation hash:/i.test(output) && !/Validation hash:.*\(valid\)/i.test(output))) {
       throw new Error("固件不适用于 ESP32-S3")
     }
     const version = output.match(/App version:\s*([^\s]+)/i)?.[1]
@@ -198,6 +216,10 @@ export class TouchManager {
               finish(new Error("小屏仍在处理上一次 Wi‑Fi 操作，请稍后重试。"))
               return
             }
+            if (reason === "configuration save failed") {
+              finish(new Error("小屏未能保存配置，已保留原配置。请稍后重试。"))
+              return
+            }
             finish(new Error(reason === "Wi-Fi connection failed; check the password"
               ? "小屏连接 Wi‑Fi 失败，请检查名称、密码和 2.4 GHz 信号；设备会尝试恢复之前的网络"
               : reason || "小屏幕拒绝操作"))
@@ -229,19 +251,21 @@ export class TouchManager {
   }
 
   async configureWifi(devicePath: string, ssid: string, password: string, serialNumber?: string): Promise<WifiProvisioning> {
+    if (typeof ssid !== "string" || !ssid || ssid.includes("\0") || Buffer.byteLength(ssid) > 32) throw new Error("Wi‑Fi 名称无效")
+    if (typeof password !== "string" || password.includes("\0")) throw new Error("Wi‑Fi 密码无效")
+    if (Buffer.byteLength(password) > 63) throw new Error("Wi‑Fi 密码过长")
     const device = await this.assertDevice(devicePath, true, serialNumber)
-    if (!ssid || new TextEncoder().encode(ssid).length > 32) throw new Error("Wi‑Fi 名称无效")
-    if (new TextEncoder().encode(password).length > 63) throw new Error("Wi‑Fi 密码过长")
     const values = new URLSearchParams({ ssid, pass: password, host: "", port: "8732", token: this.token })
     try {
       const response = await this.exchange(devicePath, `AZORIA_CONFIG ${values}\n`, "AZORIA_OK", 45000)
       const ip = /^AZORIA_WIFI_OK ip=([0-9.]+)\s*$/m.exec(response)?.[1]
+      const reportedId = /^AZORIA_DEVICE_ID ([0-9a-f]{12})\r?$/im.exec(response)?.[1]?.toUpperCase()
       // USB exposes MAC bytes in network order. Firmware prints ESP.getEfuseMac()
       // as a little-endian integer. Windows may expose only a USB instance suffix.
-      const mac = device.serialNumber?.replace(/[:-]/g, "")
-      const deviceId = mac && /^[0-9a-f]{12}$/i.test(mac)
+      const mac = usbMac(device.serialNumber)
+      const deviceId = reportedId ?? (mac
         ? Buffer.from(mac, "hex").reverse().toString("hex").toUpperCase()
-        : undefined
+        : undefined)
       return { savedAt: Date.now(), deviceId, address: ip && isIPv4(ip) && ip !== "0.0.0.0" ? ip : undefined }
     } catch (error) {
       if (error instanceof Error && error.message === "小屏幕 USB 响应超时") {
@@ -257,23 +281,58 @@ export class TouchManager {
     await this.exchange(devicePath, `AZORIA_PAIR ${values}\n`, "AZORIA_OK", 5000)
   }
 
-  async flash(devicePath: string, firmwarePath: string, expectedSha256: string): Promise<void> {
-    await this.verifyUsb(devicePath)
-    const firmware = await this.inspectFirmware(firmwarePath)
-    if (!/^[0-9a-f]{64}$/.test(expectedSha256) || firmware.sha256 !== expectedSha256) {
-      throw new Error("所选固件已发生变化")
-    }
+  private async updateApplication(device: UsbDevice, directory: string, hash: string): Promise<FirmwareUpdate["slot"]> {
+    const { python, esptool } = this.tools()
+    const expectedMac = usbMac(device.serialNumber)
+    if (!expectedMac && !device.verified) throw new Error(updateErrors.identity)
     try {
-      await this.runEsptool([
-        "--chip", "esp32s3", "--port", devicePath, "--baud", "460800",
-        "--before", "default-reset", "--after", "hard-reset", "write-flash",
-        "--flash-mode", "keep", "--flash-freq", "keep", "--flash-size", "keep",
-        "0x10000", firmwarePath,
-      ], { timeout: 240000, maxBuffer: 2 * 1024 * 1024 })
+      // Keep one serial session open from chip identification through readback.
+      const { stdout } = await run(python, [
+        "-X", "utf8", "-B", this.updateTool, path.dirname(esptool),
+        device.path, directory, expectedMac ?? "", hash,
+      ], { timeout: 600000, maxBuffer: 2 * 1024 * 1024, windowsHide: true })
+      const slot = /^AZORIA_VERIFIED (app[01])\r?$/m.exec(stdout)?.[1]
+      if (slot === "app0" || slot === "app1") return slot
     } catch (error) {
-      const output = `${(error as { stdout?: string }).stdout || ""}\n${(error as { stderr?: string }).stderr || ""}`
-      if (/no serial data received|failed to connect/i.test(output)) throw new Error("无法连接 ESP32-S3 刷写模式")
-      throw new Error("固件写入失败")
+      const reason = /^AZORIA_UPDATE_ERROR ([a-z]+)\r?$/m.exec((error as { stdout?: string }).stdout ?? "")?.[1]
+      if (reason && Object.hasOwn(updateErrors, reason)) throw new Error(updateErrors[reason])
     }
+    throw new Error("刷写结果未确认，请检查 USB 连接、备份和本地 esptool 5.x 工具")
+  }
+
+  async flash(devicePath: string, firmwarePath: string, expectedSha256: string, serialNumber?: string): Promise<FirmwareUpdate> {
+    if (this.active) throw new Error("USB 正在执行另一项操作")
+    if (!existsSync(this.updateTool)) throw new Error("本地固件升级工具不可用")
+    if (!/^[0-9a-f]{64}$/.test(expectedSha256) || path.extname(firmwarePath).toLowerCase() !== ".bin") throw new Error("请选择有效的固件")
+    const details = await stat(firmwarePath)
+    if (!details.isFile() || details.size < 4096 || details.size > 0x640000) throw new Error("固件大小无效")
+    const image = await readFile(firmwarePath)
+    if (createHash("sha256").update(image).digest("hex") !== expectedSha256) throw new Error("所选固件已发生变化")
+    const device = await this.assertDevice(devicePath, false, serialNumber)
+    return this.withUsb(async () => {
+      await mkdir(this.backupRoot, { recursive: true, mode: 0o700 })
+      const backupDirectory = await mkdtemp(path.join(this.backupRoot, new Date().toISOString().replace(/[:.]/g, "-") + "-"))
+      const staged = path.join(backupDirectory, "firmware.bin")
+      await writeFile(staged, image, { flag: "wx", mode: 0o600 })
+      const firmware = await this.inspectFirmware(staged)
+      if (firmware.sha256 !== expectedSha256) throw new Error("所选固件已发生变化")
+      const slot = await this.updateApplication(device, backupDirectory, expectedSha256).catch(error => {
+        const message = error instanceof Error ? error.message : "固件更新未确认"
+        throw new Error(`${message}\n本次更新目录：${backupDirectory}`)
+      })
+      for (let attempt = 0; attempt < 8; attempt++) {
+        await new Promise(resolve => setTimeout(resolve, 800))
+        try {
+          const ports = await SerialPort.list()
+          const port = ports.find(item => device.serialNumber
+            ? item.serialNumber === device.serialNumber && item.vendorId === device.vendorId
+            : item.path === devicePath && item.vendorId === device.vendorId)
+          if (!port) continue
+          await this.transfer(port.path, "AZORIA_IDENTIFY\n", "AZORIA_TOUCH_V1", 1200)
+          return { slot, backupDirectory, reconnected: true }
+        } catch { /* The USB CDC port may disappear briefly during reboot. */ }
+      }
+      return { slot, backupDirectory, reconnected: false }
+    })
   }
 }

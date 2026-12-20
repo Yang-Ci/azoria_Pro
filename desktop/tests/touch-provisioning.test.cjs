@@ -28,6 +28,84 @@ compiled._compile(buildSync({ entryPoints: [filename], bundle: true, write: fals
   platform: 'node', packages: 'external', format: 'cjs', target: 'node20' }).outputFiles[0].text, filename)
 const { TouchManager } = compiled.exports
 
+async function firmwareFixture(t) {
+  const fs = require('node:fs/promises')
+  const dir = await fs.mkdtemp(path.join(require('node:os').tmpdir(), 'touch-firmware-'))
+  t.after(() => fs.rm(dir, { recursive: true, force: true }))
+  const data = Buffer.alloc(4096)
+  data[0] = 0xe9
+  data.write('AZORIA_TOUCH_V1 AZORIA Touch', 50)
+  const file = path.join(dir, 'image.bin')
+  await fs.writeFile(file, data)
+  const digest = require('node:crypto').createHash('sha256').update(data).digest('hex')
+  const manager = new TouchManager('test-token', path.resolve(__dirname, '../tools/touch_update.py'), dir)
+  manager.runEsptool = async () => ({ stdout: 'Detected image type: ESP32-S3\nChecksum: 0x0 (valid)\nValidation hash: abc (valid)\nApp version: 2.0.0', stderr: '' })
+  return { manager, fs, dir, file, data, digest }
+}
+
+test('firmware selection rejects oversized files, failed image validation and changed bytes before USB operations', async t => {
+  const { manager, fs, file, digest } = await firmwareFixture(t)
+  assert.equal((await manager.inspectFirmware(file)).sha256, digest)
+  manager.assertDevice = async () => assert.fail('USB must stay idle')
+  manager.runEsptool = async () => ({ stdout: 'Detected image type: ESP32-S3\nChecksum: 0x0 (valid)\nValidation hash: abc (invalid)\nApp version: 2.0.0', stderr: '' })
+  await assert.rejects(manager.inspectFirmware(file), /不适用于/)
+  await fs.appendFile(file, 'changed')
+  await assert.rejects(manager.flash('COM8', file, digest), /发生变化/)
+  await fs.truncate(file, 0x640001)
+  await assert.rejects(manager.inspectFirmware(file), /大小无效/)
+  await assert.rejects(manager.flash('COM8', file, digest), /大小无效/)
+})
+
+test('a firmware update stages immutable bytes and holds the USB lock until a checked result', async t => {
+  const { manager, fs, file, data, digest } = await firmwareFixture(t)
+  const device = { path: 'COM8', vendorId: '303a', serialNumber: 'sample', verified: true }
+  manager.listUsb = async () => [device]
+  await assert.rejects(manager.flash('COM8', file, digest, 'different'), /重新检测/)
+  manager.updateApplication = async (target, directory, hash) => {
+    assert.equal(target, device)
+    assert.equal(hash, digest)
+    assert.equal(manager.active, true)
+    await assert.rejects(manager.exchange('COM8', 'AZORIA_SCAN\n', 'AZORIA_NETWORKS_DONE', 25), /另一项操作/)
+    await fs.writeFile(file, 'modified original')
+    assert.deepEqual(await fs.readFile(path.join(directory, 'firmware.bin')), data)
+    return 'app1'
+  }
+  FakePort.list = async () => [{ ...device, path: 'COM9' }]
+  manager.transfer = async (port, command) => {
+    assert.equal(port, 'COM9')
+    assert.equal(command, 'AZORIA_IDENTIFY\n')
+    return 'AZORIA_TOUCH_V1\n'
+  }
+  const result = await manager.flash('COM8', file, digest, 'sample')
+  assert.equal(result.slot, 'app1')
+  assert.equal(result.reconnected, true)
+  assert.equal(manager.active, false)
+})
+
+test('a real USB MAC mismatch cannot fall back to the Windows interface exception', async () => {
+  const manager = new TouchManager('test-token')
+  manager.assertDevice = async () => ({ verified: true, serialNumber: 'AA:11:22:33:44:55' })
+  manager.runEsptool = async () => ({ stdout: 'Connected to ESP32-S3\nMAC: bb:11:22:33:44:55', stderr: '' })
+  await assert.rejects(manager.verifyUsb('COM8'), /MAC/)
+  manager.assertDevice = async () => ({ verified: true, serialNumber: 'bb1122334455' })
+  assert.equal((await manager.verifyUsb('COM8')).chip, 'ESP32-S3')
+})
+
+test('a failed write reports the local recovery directory and releases USB', async t => {
+  const { manager, fs, file, digest } = await firmwareFixture(t)
+  manager.assertDevice = async () => ({ path: 'COM8', verified: true })
+  let recoveryDirectory
+  manager.updateApplication = async (_device, directory) => {
+    recoveryDirectory = directory
+    await fs.writeFile(path.join(directory, 'previous-app1.bin'), 'simulated backup')
+    throw new Error('固件写入或校验失败')
+  }
+  await assert.rejects(manager.flash('COM8', file, digest),
+    error => error.message.includes('校验失败') && error.message.endsWith(recoveryDirectory))
+  assert.equal(manager.active, false)
+  assert.equal(await fs.readFile(path.join(recoveryDirectory, 'previous-app1.bin'), 'utf8'), 'simulated backup')
+})
+
 test('targeted USB operations probe only the selected Espressif port and recheck it each time', async t => {
   const manager = new TouchManager('test-token')
   FakePort.list = async () => [
@@ -50,6 +128,34 @@ test('targeted USB operations probe only the selected Espressif port and recheck
   await assert.rejects(manager.scanWifi('COM4'), /当前检测/)
   assert.deepEqual(sent, ['AZORIA_IDENTIFY', 'AZORIA_SCAN', 'AZORIA_IDENTIFY',
     'AZORIA_CONFIG', 'AZORIA_IDENTIFY', 'AZORIA_PAIR'].map(cmd => ['COM2', cmd]))
+})
+
+test('Wi-Fi saves prefer the ID from the same device even when Windows exposes an interface suffix', async () => {
+  const manager = new TouchManager('test-token')
+  manager.assertDevice = async () => ({ serialNumber: '7&abc&0&0000' })
+  manager.exchange = async () => 'AZORIA_DEVICE_ID a1b2c3d4e5f6\r\nAZORIA_WIFI_OK ip=192.168.1.7\r\nAZORIA_OK configuration saved\r\n'
+  const result = await manager.configureWifi('COM8', '测试 & + %', '12345678')
+  assert.equal(result.deviceId, 'A1B2C3D4E5F6')
+  assert.equal(result.address, '192.168.1.7')
+  manager.exchange = async () => 'AZORIA_DEVICE_ID invalid\nAZORIA_WIFI_OK ip=0.0.0.0\nAZORIA_OK configuration saved\n'
+  const invalid = await manager.configureWifi('COM8', 'network', '')
+  assert.equal(invalid.deviceId, undefined)
+  assert.equal(invalid.address, undefined)
+})
+
+test('invalid Wi-Fi byte lengths and embedded NULs are rejected before using USB', async () => {
+  const manager = new TouchManager('test-token')
+  manager.assertDevice = async () => assert.fail('unnecessary USB probe')
+  await assert.rejects(manager.configureWifi('COM8', '网'.repeat(11), ''), /名称无效/)
+  await assert.rejects(manager.configureWifi('COM8', 'bad\0ssid', ''), /名称无效/)
+  await assert.rejects(manager.configureWifi('COM8', '网络', 'a'.repeat(64)), /密码过长/)
+  await assert.rejects(manager.configureWifi('COM8', '网络', 'abc\0xyz'), /密码无效/)
+})
+
+test('a storage failure is reported before any successful provisioning response', async () => {
+  responses = [[0, 'AZORIA_CONNECTING testing Wi-Fi credentials\r\nAZORIA_ERROR configuration save failed\r\n']]
+  const manager = new TouchManager('test-token')
+  await assert.rejects(manager.exchange('COM8', 'test\n', 'AZORIA_OK', 500), /未能保存配置，已保留原配置/)
 })
 
 test('full USB detection starts independent probes together and keeps enumeration order', async t => {

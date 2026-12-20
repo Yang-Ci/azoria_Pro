@@ -1,25 +1,18 @@
 const assert = require('node:assert/strict')
 const { test } = require('node:test')
-const { readFileSync } = require('node:fs')
-const path = require('node:path')
-const Module = require('node:module')
 
 // Exercise the real controller with a simulated DDC adapter, without Electron
 // or access to a physical display.
-const filename = path.resolve(__dirname, '../src/main/monitor.ts')
-const compiled = new Module(filename, module)
-compiled.paths = module.paths
-const { transformSync } = require('esbuild')
-compiled._compile(transformSync(readFileSync(filename, 'utf8'), {
-  loader: 'ts', format: 'cjs', target: 'node20',
-}).code, filename)
-const { MonitorController } = compiled.exports
+const { MonitorController } = require('./load-monitor.cjs')
 
 function fixture() {
   const monitor = new MonitorController()
   monitor.profile = { id: 'test', transports: ['video-ddc'] }
   monitor.available = new Set(['video-ddc'])
   monitor.transport = 'video-ddc'
+  monitor.displays = [{ id: '1', index: 1, name: 'Screen' }]
+  monitor.inputDetection.set('1', { supported: null, selectOnly: false })
+  monitor.ensureInputTopology = async () => {}
   const writes = []
   const reads = []
   let brightness = 50

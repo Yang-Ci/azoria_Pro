@@ -17,6 +17,7 @@ const { BrightnessLinkManager, offsetRange } = load('main/brightness-link.ts')
 const { cpuUsage, networkRates, ComputerStatsService } = load('main/computer.ts')
 const { computerTouchStatus, computerBlePage } = load('shared/computer.ts')
 const { DesktopPreferencesManager, defaultDesktopPreferences, validateDesktopPreferences } = load('main/desktop-preferences.ts')
+const { DesktopLifecycle } = load('main/desktop-lifecycle.ts')
 
 async function fixture(t) {
   const directory = await mkdtemp(path.join(os.tmpdir(), 'azoria-enhancements-'))
@@ -360,4 +361,44 @@ test('brightness activity starts before the DDC read and lasts until all writes 
   assert.equal(link.adjustingBrightness, false)
   writes[2].resolve(monitor.snapshot())
   await volume
+})
+
+test('firmware update blocks close, quit, restart and another write without stopping desktop services', async () => {
+  const notices = []
+  const lifecycle = new DesktopLifecycle(message => notices.push(message))
+  let prevented = 0, stopped = 0, release
+  const event = { preventDefault() { prevented++ } }
+  lifecycle.onQuit(() => stopped++)
+  const update = lifecycle.updateFirmware(() => new Promise(resolve => { release = resolve }))
+  assert.equal(lifecycle.blockClose(event), true)
+  lifecycle.beforeQuit(event)
+  assert.equal(lifecycle.quitting, false)
+  assert.equal(stopped, 0)
+  assert.equal(prevented, 2)
+  assert.equal(notices.length, 2)
+  await assert.rejects(lifecycle.scheduleRestart(async () => assert.fail()), /固件正在更新/)
+  await assert.rejects(lifecycle.updateFirmware(async () => assert.fail()), /固件正在更新/)
+  release('app0')
+  assert.equal(await update, 'app0')
+  assert.equal(lifecycle.blockClose(event), false)
+  lifecycle.beforeQuit(event)
+  lifecycle.beforeQuit(event)
+  assert.equal(stopped, 1)
+  assert.equal(lifecycle.quitting, true)
+  await assert.rejects(lifecycle.updateFirmware(async () => assert.fail()), /正在退出/)
+})
+
+test('a pending relaunch blocks firmware updates, while rejected operations unlock retries', async () => {
+  const lifecycle = new DesktopLifecycle(() => assert.fail())
+  await assert.rejects(lifecycle.updateFirmware(async () => { throw new Error('write failed') }), /write failed/)
+  await assert.rejects(lifecycle.scheduleRestart(async () => { throw new Error('save failed') }), /save failed/)
+  assert.equal(await lifecycle.updateFirmware(async () => 'app1'), 'app1')
+  let release
+  const restart = lifecycle.scheduleRestart(() => new Promise(resolve => { release = resolve }))
+  await assert.rejects(lifecycle.updateFirmware(async () => assert.fail()), /正在退出/)
+  release()
+  await restart
+  await assert.rejects(lifecycle.updateFirmware(async () => assert.fail()), /正在退出/)
+  lifecycle.beforeQuit({ preventDefault() { assert.fail() } })
+  assert.equal(lifecycle.quitting, true)
 })

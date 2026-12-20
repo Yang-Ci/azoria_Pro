@@ -15,6 +15,7 @@ dependencies = [
  "base64",
  "ddc-hi",
  "ddc-i2c",
+ "ddc-winapi",
  "hidapi",
  "serde",
  "serde_json",

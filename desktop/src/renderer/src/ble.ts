@@ -5,6 +5,7 @@ import { computerBlePage, computerTouchStatus } from "../../shared/computer"
 import { touchBluetoothStatus, maxTouchBluetoothDevices } from "../../shared/touch-power"
 import { touchSleepDeviceEnabled } from "../../shared/touch-sleep"
 import { touchBacklightWire } from "../../shared/touch-backlight"
+import { inputFailureReason } from "../../shared/input-targets"
 
 const SERVICE = "7a6f0001-4e6d-4a9b-8f41-3c41588fee68"
 const REQUEST = "7a6f0002-4e6d-4a9b-8f41-3c41588fee68"
@@ -165,11 +166,16 @@ async function handleRequest(
     return result
   }
   try {
-    if ((fields[3] === "S" || fields[3] === "S2") && fields.length === 5) {
+    if ((fields[3] === "S" || fields[3] === "S2" || fields[3] === "S3") && fields.length === 5) {
       const current = await status()
       const now = new Date()
       payload = `S|${current.brightness}|${current.volume}|${current.mute ? 1 : 0}|${current.input}|${current.available === false ? 0 : 1}|${Math.floor(now.getTime() / 1000)}|${-now.getTimezoneOffset()}|${current.wallpaperHash || ""}|${current.wallpaperSize || 0}|${current.wallpaperIdleMinutes ?? 5}|${current.touchSleepEnabled ? 1 : 0}|${current.touchSleepStartMinutes ?? 0}|${current.touchSleepEndMinutes ?? 0}|${current.touchSleepActive ? 1 : 0}|${current.touchRotationDegrees ?? 0}`
-      if (fields[3] === "S2" && /^[wmld-]{4}$/.test(current.touchInputIcons ?? "")) payload += `|${current.touchInputIcons}`
+      const icons = /^[wmld-]{4}$/.test(current.touchInputIcons ?? "") ? current.touchInputIcons : undefined
+      if (fields[3] === "S2" && icons) payload += `|${icons}`
+      if (fields[3] === "S3") {
+        const targets = /^[01az?]{5}$/.test(current.touchInputTargets ?? "") ? current.touchInputTargets : "?????"
+        payload += `|${icons ?? "----"}|${targets}`
+      }
     } else if (fields[3] === "B" && fields.length === 6) {
       await window.azoria.touchSleep.reportBacklight(fields[4]!)
       payload = "B|1"
@@ -240,8 +246,9 @@ async function handleRequest(
         : { action: mapped } as MusicControlRequest)
       payload = "U|1"
     }
-  } catch {
-    payload = "E|desktop"
+  } catch (error) {
+    const reason = fields[3] === "C" && fields[4] === "input" ? inputFailureReason(error) : undefined
+    payload = `E|${reason ?? "desktop"}`
   }
   const reply = `R|${nonce}|${id}|${payload}`
   const signature = await window.azoria.security.sign(reply)

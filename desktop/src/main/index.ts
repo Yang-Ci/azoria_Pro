@@ -27,16 +27,20 @@ import { TouchUsageService } from "./touch-usage"
 import { BrightnessLinkManager } from "./brightness-link"
 import { ComputerStatsService } from "./computer"
 import { DesktopPreferencesManager } from "./desktop-preferences"
+import { DesktopLifecycle } from "./desktop-lifecycle"
 import { TouchMemories } from "./touch-memories"
 import { IslandWindow } from "./island"
 
 const isDevelopment = !app.isPackaged
 const useFramelessWindow = process.platform !== "darwin"
-let quitting = false
 let tray: Tray | undefined
 let preferences: DesktopPreferencesManager | undefined
 let windowReady = false
 let mainWindow: BrowserWindow | undefined
+const lifecycle = new DesktopLifecycle(message => {
+  showWindow()
+  mainWindow?.webContents.send("desktop:message", message)
+})
 
 function appIconPath(): string {
   return isDevelopment
@@ -59,7 +63,8 @@ if (!hasInstanceLock) app.quit()
 app.on("second-instance", () => {
   showWindow()
 })
-app.on("before-quit", () => { quitting = true; preferences?.dispose(); tray?.destroy(); tray = undefined })
+app.on("before-quit", event => lifecycle.beforeQuit(event))
+lifecycle.onQuit(() => { preferences?.dispose(); tray?.destroy(); tray = undefined })
 for (const option of [
   "disable-component-update",
   "disable-client-side-phishing-detection",
@@ -109,7 +114,8 @@ function createWindow(): BrowserWindow {
     window.webContents.on("did-finish-load", reportState)
   }
   window.on("close", (event) => {
-    if (!quitting && tray && preferences?.snapshot().closeToTray) { event.preventDefault(); window.hide() }
+    if (lifecycle.blockClose(event)) return
+    if (!lifecycle.quitting && tray && preferences?.snapshot().closeToTray) { event.preventDefault(); window.hide() }
   })
   window.webContents.setWindowOpenHandler(() => ({ action: "deny" }))
   if (isDevelopment) {
@@ -139,7 +145,7 @@ function createWindow(): BrowserWindow {
     bluetoothTimeout = undefined
     bluetoothCallback = undefined
     if (mainWindow === window) mainWindow = undefined
-    if (!quitting && process.platform !== "darwin") app.quit()
+    if (!lifecycle.quitting && process.platform !== "darwin") app.quit()
   })
   if (isDevelopment && process.env.ELECTRON_RENDERER_URL) {
     void window.loadURL(process.env.ELECTRON_RENDERER_URL)
@@ -191,6 +197,14 @@ if (hasInstanceLock) void app.whenReady().then(async () => {
     await saveDisplayPreference(app.getPath("userData"), initialConnection.displayId)
   }
   monitor.startBackgroundStatus()
+  const refreshDisplays = () => monitor.scheduleDisplayRefresh()
+  screen.on("display-added", refreshDisplays)
+  screen.on("display-removed", refreshDisplays)
+  lifecycle.onQuit(() => {
+    screen.off("display-added", refreshDisplays)
+    screen.off("display-removed", refreshDisplays)
+    monitor.stopBackgroundStatus()
+  })
   const sidecarBinary = isDevelopment
     ? path.resolve(app.getAppPath(), "sidecar/target/release", process.platform === "win32" ? "azoria-ddc-sidecar.exe" : "azoria-ddc-sidecar")
     : path.join(process.resourcesPath, "sidecar", process.platform === "win32" ? "azoria-ddc-sidecar.exe" : "azoria-ddc-sidecar")
@@ -198,21 +212,21 @@ if (hasInstanceLock) void app.whenReady().then(async () => {
   await measureStartup("brightness-link", () => brightnessLink.initialize())
   const computer = new ComputerStatsService(sidecarBinary)
   computer.start()
-  app.once("before-quit", () => computer.stop())
+  lifecycle.onQuit(() => computer.stop())
   const wallpaper = new WallpaperManager(app.getPath("userData"))
   await measureStartup("wallpaper", () => wallpaper.initialize())
   wallpaper.start()
-  app.once("before-quit", () => wallpaper.stop())
+  lifecycle.onQuit(() => wallpaper.stop())
   const touchSleep = new TouchSleepManager(app.getPath("userData"))
   await measureStartup("touch-sleep", () => touchSleep.initialize())
   const displayPower = new DisplayPowerManager(app.getPath("userData"), touchSleep, monitor, undefined, () => systemIdleSeconds(() => powerMonitor.getSystemIdleTime()), logger)
   await measureStartup("display-power", () => displayPower.initialize())
   displayPower.start()
-  app.once("before-quit", () => displayPower.stop())
+  lifecycle.onQuit(() => displayPower.stop())
   const sharedDisplays = new SharedDisplayManager(app.getPath("userData"), monitor, undefined, () => displayPower.snapshot().off, logger)
   await measureStartup("shared-displays", () => sharedDisplays.initialize())
   sharedDisplays.start()
-  app.once("before-quit", () => sharedDisplays.stop())
+  lifecycle.onQuit(() => sharedDisplays.stop())
   const powerData = new PowerDataService()
   const touchRotation = new TouchRotationManager(app.getPath("userData"))
   await measureStartup("touch-rotation", () => touchRotation.initialize())
@@ -259,7 +273,7 @@ if (hasInstanceLock) void app.whenReady().then(async () => {
   const apiUsage = new ApiUsageService(usageProviders)
   const touchUsage = new TouchUsageService(codexQuota, usageProviders, apiUsage)
   touchUsage.start()
-  app.once("before-quit", () => touchUsage.stop())
+  lifecycle.onQuit(() => touchUsage.stop())
   const memories = new TouchMemories(app.getPath("userData"), config.token)
   await memories.initialize()
   const saveMemory = async (title: string, detail: string) => {
@@ -277,7 +291,9 @@ if (hasInstanceLock) void app.whenReady().then(async () => {
     await memories.save(title, detail, cover)
   }
   const lan = new LanController(config.desktopId, monitor, wallpaper, music, touchSleep, touchUsage, computer, brightnessLink, touchRotation, displayPower, powerData, sharedDisplays, memories)
-  const devices = new TouchManager(config.token)
+  const devices = new TouchManager(config.token,
+    path.join(isDevelopment ? path.join(app.getAppPath(), "desktop") : process.resourcesPath, "tools", "touch_update.py"),
+    path.join(app.getPath("userData"), "touch-backups"))
   const diagnostics = new DiagnosticsController(logger, monitor, lan)
 
   const reportAction = async (operation: () => Promise<unknown>, success: string) => {
@@ -328,7 +344,7 @@ if (hasInstanceLock) void app.whenReady().then(async () => {
     },
     setAutostart: enabled => preferencesManager.update({ ...preferencesManager.snapshot(), startAtLogin: enabled }),
     stopped: () => {
-      if (!quitting) logger.warn("island.native_stopped", { message: "岛仔进程已退出，已保留信息岛偏好并安排重试" })
+      if (!lifecycle.quitting) logger.warn("island.native_stopped", { message: "岛仔进程已退出，已保留信息岛偏好并安排重试" })
     },
   })
   updateIslandMusic = snapshot => island.musicChanged(snapshot)
@@ -389,9 +405,11 @@ if (hasInstanceLock) void app.whenReady().then(async () => {
   ipcMain.handle("desktop:set-touch-follow-mode", async (_event, enabled) => {
     if (typeof enabled !== "boolean") throw new Error("Touch 跟随模式无效")
     if (enabled === touchFollowMode) return
-    await preferencesManager.update({ ...preferencesManager.snapshot(), touchFollowMode: enabled })
-    app.relaunch()
-    setTimeout(() => app.quit(), 100)
+    await lifecycle.scheduleRestart(async () => {
+      await preferencesManager.update({ ...preferencesManager.snapshot(), touchFollowMode: enabled })
+      app.relaunch()
+      setTimeout(() => app.quit(), 100)
+    })
   })
   ipcMain.handle("brightness-link:snapshot", () => brightnessLink.snapshot())
   ipcMain.handle("brightness-link:set-enabled", (_event, enabled) => changedLink(() => brightnessLink.setEnabled(enabled)))
@@ -474,8 +492,11 @@ if (hasInstanceLock) void app.whenReady().then(async () => {
     if (result.canceled || !result.filePaths[0]) return null
     return devices.inspectFirmware(result.filePaths[0])
   })
-  ipcMain.handle("device:flash", (_event, input: { path: string; firmwarePath: string; expectedSha256: string }) =>
-    (requireTouchControl(), devices.flash(input.path, input.firmwarePath, input.expectedSha256)))
+  ipcMain.handle("device:flash", (_event, input: { path: string; firmwarePath: string; expectedSha256: string; serialNumber?: string }) =>
+    lifecycle.updateFirmware(() => {
+      requireTouchControl()
+      return devices.flash(input.path, input.firmwarePath, input.expectedSha256, input.serialNumber)
+    }))
   ipcMain.handle("wallpaper:info", () => wallpaper.info())
   ipcMain.handle("wallpaper:settings", () => wallpaper.settings())
   ipcMain.handle("wallpaper:library", () => wallpaper.library())
@@ -535,9 +556,9 @@ if (hasInstanceLock) void app.whenReady().then(async () => {
   if (process.argv.includes("--mini-player")) mini.open()
   await island.initialize()
   refreshTray()
-  app.once("before-quit", () => island.dispose())
+  lifecycle.onQuit(() => island.dispose())
   app.on("activate", showWindow)
 })
 
-app.on("before-quit", () => LanController.stopAll())
+lifecycle.onQuit(() => LanController.stopAll())
 app.on("window-all-closed", () => { if (process.platform !== "darwin") app.quit() })

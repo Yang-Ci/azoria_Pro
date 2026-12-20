@@ -25,6 +25,7 @@ export interface MonitorStatus {
   touchSleepEndMinutes?: number
   touchSleepActive?: boolean
   touchInputIcons?: string
+  touchInputTargets?: string
   touchRotationDegrees?: TouchRotation
   musicAvailable?: boolean
   musicPlaying?: boolean
@@ -73,16 +74,21 @@ export interface MonitorDisplaySummary {
   connectionType?: InputSource
 }
 
+export type InputUnavailableReason = "no-device" | "ambiguous" | "asleep"
+
 export interface MonitorInputTarget {
   input: ControlTarget
   displayId: string | null
   displayName: string | null
   action: "select-display" | "switch-input" | "unavailable"
+  reason?: InputUnavailableReason
 }
 
 export interface MonitorControlState {
+  ready: boolean
   status: MonitorStatus
   connection: MonitorConnectionInfo
+  displays: MonitorDisplaySummary[]
   targets: MonitorInputTarget[]
 }
 
@@ -208,6 +214,12 @@ export interface FirmwareImage {
   chip: "ESP32-S3"
   size: number
   sha256: string
+}
+
+export interface FirmwareUpdate {
+  slot: "app0" | "app1"
+  backupDirectory: string
+  reconnected: boolean
 }
 
 export interface WifiProvisioning {
@@ -545,7 +557,7 @@ export interface DesktopApi {
     configureWifi(path: string, ssid: string, password: string, serialNumber?: string): Promise<WifiProvisioning>
     prepareBle(path: string): Promise<void>
     selectFirmware(): Promise<FirmwareImage | null>
-    flash(path: string, firmwarePath: string, expectedSha256: string): Promise<void>
+    flash(path: string, firmwarePath: string, expectedSha256: string, serialNumber?: string): Promise<FirmwareUpdate>
   }
   wallpaper: {
     info(): Promise<WallpaperInfo | null>

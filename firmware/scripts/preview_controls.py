@@ -102,7 +102,7 @@ bool queueNumericControl(const char *control, int value, bool final_value) {
 bool queueBooleanControl(const char *, bool) { return true; }
 bool queueStringControl(const char *control, const char *value) {
   assert(!strcmp(control,"input"));input_requests.push_back(value);
-  fixture.input_pending=true;++fixture.revision;return true;
+  fixture.input_pending=true;fixture.input_rejection=0;++fixture.revision;return true;
 }
 bool queueMusicControl(const char *, uint32_t) { return true; }
 bool queuePowerControl(const char *action) {
@@ -465,13 +465,58 @@ int main() {
   assert(lv_obj_get_style_bg_opa(lv_obj_get_parent(findLabel(lv_scr_act(), "壁纸")), 0) == LV_OPA_TRANSP);
   capture("touch-home.ppm");
   const auto icon_x = input_icons[1]->coords.x1;
+  // The wire order does not match the visual order. Empty HDMI 1 must
+  // never take focus, send a command, or lose its notice to the next poll.
+  fixture.input_targets.update("?0a10"); ++fixture.revision; refresh();
+  pointerAt(185,410,true); pointerAt(185,410,false);
+  assert(input_requests.empty() && !fixture.input_pending && pending_input == -1);
+  assertLabel("该通道暂时没有设备");
+  assert(lv_obj_get_style_bg_color(input_buttons[3],0).full == lv_color_hex(0xE1F4FF).full);
+  assert(lv_obj_get_style_outline_width(input_buttons[1],0) == 0);
+  for (int i=0; i<3; ++i) { advance(700); ++fixture.revision; refresh(); assertLabel("该通道暂时没有设备"); }
+  capture("touch-input-empty.ppm");
+  advance(600); refresh(); assert(!strlen(lv_label_get_text(footer_text)));
+  pointerAt(300,410,true); pointerAt(300,410,false); assertLabel("请在桌面端选择显示器");
+  fixture.input_targets.update("zzzz1"); ++fixture.revision; refresh();
+  pointerAt(185,410,true); pointerAt(185,410,false); assertLabel("请先恢复外接屏");
+  fixture.ready = fixture.online = false; ++fixture.revision; refresh();
+  pointerAt(185,410,true); pointerAt(185,410,false); assertLabel("请先连接电脑");
+  assert(lv_obj_get_style_bg_color(input_buttons[3],0).full == lv_color_hex(0x1D1D1D).full);
+  assert(input_requests.empty() && !fixture.input_pending);
+  // An old desktop lacks a map. Keep the last acknowledged tile highlighted
+  // while checking, and handle a disconnect reported during the request.
+  fixture.ready = fixture.online = true; fixture.input_targets.update(""); ++fixture.revision; refresh();
+  pointerAt(185,410,true); pointerAt(185,410,false); refresh();
+  assert(input_requests.size() == 1 && pending_input == 1);
+  assertLabel("正在检查通道");
+  assert(lv_obj_get_style_bg_color(input_buttons[3],0).full == lv_color_hex(0xE1F4FF).full);
+  fixture.input_pending = false; fixture.input_rejection = inputRejection("no-device");
+  fixture.input_targets.reject("hdmi1", fixture.input_rejection); ++fixture.revision; refresh();
+  assert(!fixture.input_pending && pending_input == -1 && active_input == 3);
+  assertLabel("该通道暂时没有设备");
+  pointerAt(185,410,true); pointerAt(185,410,false);
+  assert(input_requests.size() == 1 && pending_input == -1);
+  // An unconfirmed write may echo a source in status. Don't select the
+  // tile or suppress a retry before a connection report arrives.
+  fixture.input_targets.update("00a?0"); ++fixture.revision; refresh();
+  assert(lv_obj_get_style_bg_color(input_buttons[3],0).full == lv_color_hex(0x1D1D1D).full);
+  pointerAt(65,410,true); pointerAt(65,410,false);
+  assert(input_requests.size() == 2 && input_requests.back() == "usbc");
+  pointerAt(185,410,true); pointerAt(185,410,false);
+  assertLabel("该通道暂时没有设备");
+  fixture.input_pending = false; fixture.input_rejection = inputRejection("ambiguous");
+  fixture.input_targets.reject("usbc", fixture.input_rejection); ++fixture.revision; refresh();
+  assertLabel("该通道暂时没有设备");
+  assert(input_requests.size() == 2 && pending_input == -1);
+  input_requests.clear();
+  fixture.input_targets.update("?1111"); ++fixture.revision; refresh();
   // A source tap highlights immediately while RemoteState retains the last ACK.
   pointerAt(185,410,true);pointerAt(185,410,false);
   assert(input_requests.size()==1 && input_requests.back()=="hdmi1");
   assert(pending_input==1 && active_input==3 && !strcmp(fixture.input,"usbc"));
   assert(lv_obj_get_style_bg_color(input_buttons[1],0).full==lv_color_hex(0xE1F4FF).full);
   assert(lv_obj_get_style_bg_color(input_buttons[3],0).full==lv_color_hex(0x1D1D1D).full);
-  assert(!strcmp(lv_label_get_text(footer_text),"正在切换信号源"));
+  assertLabel("正在选择显示器");
   refresh();advance(120);capture("touch-input-pending.ppm");
   assert(input_icons[1]->coords.x1 == icon_x);
   assert(pending_input==1);  // An old heartbeat cannot undo a pending selection.

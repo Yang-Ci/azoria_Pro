@@ -83,6 +83,90 @@ test('input delivery acknowledges the command without claiming that video is vis
   assert.ok(result.wire.endsWith('|1|0|input|hdmi2'))
 })
 
+test('a missing input replies immediately, replays only the rejection and accepts a new command after reconnection', async t => {
+  const f = fixture(t)
+  f.monitor.hasStatus = () => true
+  let attempts = 0
+  f.monitor.control = async request => {
+    attempts++
+    if (attempts === 1) throw Object.assign(new Error('该通道暂时没有设备'), { reason: 'no-device' })
+    return { input: request.value }
+  }
+  const deliver = async id => {
+    const wire = Buffer.from('AZORIA_TOUCH_COMMAND_V1|68F6578FEE68|1234abcd|' + id + '|input|hdmi2|1')
+    await f.lan.handleCoordination(f.socket, f.network, wire, f.remote)
+    await new Promise(resolve => setImmediate(resolve))
+    return f.packets.at(-1)
+  }
+  const result = await deliver(43)
+  assert.ok(result.wire.endsWith('|0|0|input|no-device'))
+  assert.equal(result.port, 8733)
+  assert.deepEqual(await deliver(43), result)
+  assert.equal(attempts, 1)
+  assert.ok((await deliver(44)).wire.endsWith('|1|0|input|hdmi2'))
+  assert.equal(attempts, 2)
+})
+
+test('a transient DDC failure is not cached as an empty socket', async t => {
+  const f = fixture(t)
+  f.monitor.hasStatus = () => true
+  f.monitor.control = async () => { throw new Error('DDC timed out') }
+  const wire = Buffer.from('AZORIA_TOUCH_COMMAND_V1|68F6578FEE68|1234abcd|44|input|dp1|1')
+  await f.lan.handleCoordination(f.socket, f.network, wire, f.remote)
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(f.lan.commandResults.size, 0)
+  assert.equal(f.lan.inflightCommands.size, 0)
+  assert.deepEqual(f.packets, [])
+})
+
+test('a 10-field elected Desktop heartbeat and a legacy heartbeat maintain one master', async t => {
+  const f = fixture(t)
+  f.lan.peers.clear()
+  const id = 'b'.repeat(32)
+  const heartbeat = (id, suffix) => f.lan.handleCoordination(f.socket, f.network,
+    Buffer.from('AZORIA_DESKTOP_HEARTBEAT_V1|' + id + '|' + f.remote.address + suffix), f.remote)
+  await heartbeat(id, '|1|1|12|73|44|1|internal')
+  assert.equal(f.lan.masterId, id)
+  await heartbeat('a'.repeat(32), '|1|0|14')
+  assert.equal(f.lan.masterId, id)
+  await heartbeat('c'.repeat(32), '|1|1|12|200|44|1|internal')
+  await heartbeat('d'.repeat(32), '|1|0|12|53|44|1|internal')
+  await heartbeat('e'.repeat(32), '|1|1|12|53|44|1|unknown')
+  assert.equal(f.lan.peers.size, 2)
+  assert.equal(f.lan.masterId, id)
+})
+
+test('local BLE reports an online Desktop with no monitors without attempting any controls', async t => {
+  const f = fixture(t)
+  f.lan.peers.clear()
+  f.monitor.reachable = async () => false
+  f.monitor.hasStatus = () => false
+  f.monitor.snapshot = () => ({ input: 'usbc', brightness: 50, volume: 20, mute: false })
+  f.monitor.controlState = () => ({ targets: ['internal','usbc','hdmi2','hdmi1','dp1'].map(input => ({
+    input, action: 'unavailable', reason: 'no-device',
+  })) })
+  const status = await f.lan.relayStatus()
+  assert.equal(status.available, false)
+  assert.equal(status.touchInputTargets, '00000')
+  await assert.rejects(f.lan.relayControl({ control: 'input', value: 'hdmi1' }, '1234abcd', '4'), { reason: 'no-device' })
+  assert.deepEqual(f.writes, [])
+})
+
+test('HTTP input failure uses a stable code instead of a success or a transport timeout', async t => {
+  const f = fixture(t)
+  f.lan.reachable = true
+  f.monitor.control = async () => { throw Object.assign(new Error('该通道暂时没有设备'), { reason: 'no-device' }) }
+  let status, result
+  const request = require('node:stream').Readable.from([JSON.stringify({ control: 'input', value: 'dp1' })])
+  Object.assign(request, { method: 'POST', url: '/v1/control', socket: { remoteAddress: f.remote.address } })
+  await f.lan.handleHttp(request, {
+    writeHead: code => { status = code },
+    end: body => { result = JSON.parse(body) },
+  })
+  assert.equal(status, 409)
+  assert.deepEqual(result, { accepted: false, confirmed: false, error: 'no-device' })
+})
+
 test('Touch registration can clear the wallpaper hash and report zero available space', t => {
   const { lan } = fixture(t)
   const id = '68F6578FEE68', address = '192.168.1.3'

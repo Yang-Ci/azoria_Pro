@@ -1,4 +1,5 @@
 #include "features/display_control/service.h"
+#include "features/display_control/desktop_host.h"
 
 #include <HTTPClient.h>
 #include <Preferences.h>
@@ -74,6 +75,7 @@ uint32_t next_sequence = 1;
 uint32_t desired_sequences[static_cast<size_t>(ControlKind::Count)]{};
 uint32_t settle_until[static_cast<size_t>(ControlKind::Count)]{};
 bool desktop_address_was_discovered = false;
+DesktopHost desktop_host;
 WiFiUDP discovery_udp;
 bool discovery_started = false;
 String pending_discovery_nonce;
@@ -175,8 +177,8 @@ const char *controlName(ControlKind kind) {
 }
 
 bool validInputValue(const String &value) {
-  return value == "dp1" || value == "hdmi1" || value == "hdmi2" ||
-         value == "usbc" || value == "internal";
+  const int index = inputIndex(value.c_str());
+  return index >= 0 && value.length() == strlen(kInputValues[index]);
 }
 
 bool &pendingFor(ControlKind kind) {
@@ -225,7 +227,17 @@ void updateMessage(bool online, const char *message) {
 void updateReady(bool ready, bool online, const char *message) {
   if (!state_mutex) return;
   xSemaphoreTake(state_mutex, portMAX_DELAY);
-  if (remote_state.ready != ready || remote_state.online != online ||
+  bool input_changed = false;
+  if (!online) {
+    // Don't replay a source tap after an unrelated reconnect.
+    command_available[kindIndex(ControlKind::Input)] = false;
+    desired_sequences[kindIndex(ControlKind::Input)] = 0;
+    input_changed = remote_state.input_targets.update(nullptr) ||
+                    remote_state.input_pending || remote_state.input_rejection;
+    remote_state.input_pending = false;
+    remote_state.input_rejection = 0;
+  }
+  if (input_changed || remote_state.ready != ready || remote_state.online != online ||
       strcmp(remote_state.message, message)) {
     remote_state.ready = ready;
     remote_state.online = online;
@@ -238,6 +250,7 @@ void updateReady(bool ready, bool online, const char *message) {
 void setDesiredLocked(const Command &command) {
   desired_sequences[kindIndex(command.kind)] = command.sequence;
   pendingFor(command.kind) = true;
+  if (command.kind == ControlKind::Input) remote_state.input_rejection = 0;
   // RemoteState keeps the last acknowledged monitor values. The widgets retain
   // the user's pending values locally, so a failed command can safely reconcile
   // back to the last ACK instead of mistaking an optimistic value for success.
@@ -276,8 +289,7 @@ bool applyConfirmedResponse(const Command &command, const String &response) {
     return false;
   }
   if (command.kind == ControlKind::Input &&
-      (value_start >= static_cast<int>(response.length()) ||
-       response[value_start] != '"')) {
+      jsonString(response, "value", "") != command.text) {
     return false;
   }
 
@@ -322,15 +334,21 @@ bool applyConfirmedResponse(const Command &command, const String &response) {
   return true;
 }
 
-void applyCommandFailure(const Command &command) {
+void applyCommandFailure(const Command &command, char rejection = 0) {
   if (!state_mutex) return;
   xSemaphoreTake(state_mutex, portMAX_DELAY);
   if (desired_sequences[kindIndex(command.kind)] == command.sequence) {
     pendingFor(command.kind) = false;
-    char message[48];
-    snprintf(message, sizeof(message), "%s verification failed",
-             controlName(command.kind));
-    strlcpy(remote_state.message, message, sizeof(remote_state.message));
+    if (command.kind == ControlKind::Input && rejection) {
+      // Keep repeated taps local until the next status report. A specific
+      // rejection has its own timed notice, so don't leave a generic error.
+      remote_state.input_rejection = rejection;
+      remote_state.input_targets.reject(command.text, rejection);
+      remote_state.message[0] = 0;
+    } else {
+      snprintf(remote_state.message, sizeof(remote_state.message), "%s verification failed",
+               controlName(command.kind));
+    }
     ++remote_state.revision;
     Serial.printf("DDC_VERIFY_FAILED,CONTROL=%s,SEQ=%lu\n",
                   controlName(command.kind),
@@ -495,6 +513,7 @@ void handlePassiveDiscovery() {
   if (WiFi.status() != WL_CONNECTED) {
     if (discovery_started) discovery_udp.stop();
     discovery_started = false;
+    desktop_host = {};
     pending_discovery_nonce = "";
     return;
   }
@@ -522,17 +541,22 @@ void handlePassiveDiscovery() {
       (heartbeat_field_count == 6 || heartbeat_field_count == 10)) {
     String advertised_address = wireField(wire, 2);
     if (advertised_address != sender.toString()) return;
+    const bool elected = wireField(wire, 3) == "1" && wireField(wire, 4) == "1";
+    if (heartbeat_field_count == 10 && (!elected || !validInputValue(wireField(wire, 9)))) return;
+    if (!desktop_host.heartbeat(sender, elected, millis())) return;
+    if (remote_config.host != advertised_address && state_mutex) {
+      xSemaphoreTake(state_mutex, portMAX_DELAY);
+      if (remote_state.input_targets.update(nullptr)) ++remote_state.revision;
+      xSemaphoreGive(state_mutex);
+    }
     remote_config.host = advertised_address;
     remote_config.port = 8732;
     desktop_address_was_discovered = true;
-    if (heartbeat_field_count == 10 && wireField(wire, 3) == "1") {
+    if (heartbeat_field_count == 10) {
       int brightness = constrain(wireField(wire, 6).toInt(), 0, 100);
       int volume = constrain(wireField(wire, 7).toInt(), 0, 100);
       bool muted = wireField(wire, 8) == "1";
-      String input = wireField(wire, 9);
-      if (validInputValue(input)) {
-        applyHeartbeatStatus(brightness, volume, muted, input);
-      }
+      applyHeartbeatStatus(brightness, volume, muted, wireField(wire, 9));
     }
     wakeRemoteTask();
     return;
@@ -550,7 +574,10 @@ void handlePassiveDiscovery() {
         control != pending_result_control) return;
     bool accepted = wireField(wire, 5) == "1";
     bool confirmed = wireField(wire, 6) == "1";
-    if (!accepted) {
+    if (!accepted && control == "input" && inputRejection(value.c_str())) {
+      pending_result_response =
+          "{\"accepted\":false,\"confirmed\":false,\"error\":\"" + value + "\"}";
+    } else if (!accepted) {
       pending_result_response =
           "{\"accepted\":false,\"confirmed\":false}";
     } else {
@@ -591,20 +618,23 @@ void handlePassiveDiscovery() {
       host != sender.toString() || port <= 0 || port > 65535) {
     return;
   }
-  remote_config.host = host;
-  remote_config.port = static_cast<uint16_t>(port);
-  desktop_address_was_discovered = true;
   pending_discovery_nonce = "";
-  updateMessage(false, "Desktop discovered");
   sendDiscoveryReply(sender, sender_port,
                      "AZORIA_TOUCH_CONFIGURED_V1|" + nonce + "|" +
                          device_id);
+  if (!desktop_host.accepts(sender, millis())) return;
+  const bool changed = remote_config.host != host || remote_config.port != port;
+  remote_config.host = host;
+  remote_config.port = static_cast<uint16_t>(port);
+  desktop_address_was_discovered = true;
+  if (changed) updateReady(false, false, "Desktop discovered");
   wakeRemoteTask();
   Serial.printf("AZORIA Desktop configured: %s:%u\n", host.c_str(), port);
 }
 
 void invalidateDiscoveredDesktop() {
   if (!desktop_address_was_discovered) return;
+  desktop_host = {};
   remote_config.host = "";
   desktop_address_was_discovered = false;
 }
@@ -866,6 +896,8 @@ bool readStatus() {
   String input = jsonString(response, "input", remote_state.input);
   const String icons = jsonString(response, "touchInputIcons", "");
   const bool icons_changed = mergeInputIcons(remote_state.input_icons, icons.c_str());
+  const bool targets_changed = remote_state.input_targets.update(
+      jsonString(response, "touchInputTargets", "").c_str());
   bool ddc_available = jsonBool(response, "available", true);
   bool touch_sleep_enabled =
       jsonBool(response, "touchSleepEnabled", remote_state.touch_sleep_enabled);
@@ -919,7 +951,7 @@ bool readStatus() {
   bool input_writable = statusCanOverwriteLocked(ControlKind::Input, now);
   const char *status_message =
       ddc_available ? "DDC connected" : "Desktop connected";
-  bool changed = icons_changed || remote_state.ready != ddc_available || !remote_state.online ||
+  bool changed = targets_changed || icons_changed || remote_state.ready != ddc_available || !remote_state.online ||
                  (brightness_writable &&
                   remote_state.brightness != brightness) ||
                  (volume_writable && remote_state.volume != volume) ||
@@ -1191,6 +1223,7 @@ enum class CommandResult : uint8_t {
 bool applyAcceptedResponse(const Command &command, const String &response) {
   if (!state_mutex || command.kind != ControlKind::Input ||
       !jsonBool(response, "accepted", false) ||
+      jsonString(response, "value", "") != command.text ||
       jsonBool(response, "confirmed", false)) {
     return false;
   }
@@ -1251,6 +1284,7 @@ CommandResult runCommand(const Command &command) {
     }
     if (!accepted &&
         (!isLatestCommand(command) || commandExpired(command))) {
+      if (isLatestCommand(command)) applyCommandFailure(command);
       Serial.printf("DDC_SUPERSEDED,CONTROL=%s,SEQ=%lu,FINAL=%d\n",
                     controlName(command.kind),
                     static_cast<unsigned long>(command.sequence),
@@ -1284,6 +1318,10 @@ CommandResult runCommand(const Command &command) {
       return CommandResult::FinalAccepted;
     }
     if (accepted && !jsonBool(response, "accepted", false)) {
+      if (command.kind == ControlKind::Input) {
+        applyCommandFailure(command, inputRejection(jsonString(response, "error", "").c_str()));
+        return CommandResult::FinalFailed;
+      }
       Serial.printf("DDC_REJECTED,CONTROL=%s,SEQ=%lu\n",
                     controlName(command.kind),
                     static_cast<unsigned long>(command.sequence));
@@ -1552,11 +1590,7 @@ void startRemote(const DeviceConfig &config) {
       Serial.println("Music artwork disabled: PSRAM allocation failed");
     }
   }
-  uint64_t chip = ESP.getEfuseMac();
-  char id[18];
-  snprintf(id, sizeof(id), "%04X%08X",
-           static_cast<uint16_t>(chip >> 32), static_cast<uint32_t>(chip));
-  device_id = id;
+  device_id = touchDeviceId();
   char boot_nonce[9]{};
   snprintf(boot_nonce, sizeof(boot_nonce), "%08lx",
            static_cast<unsigned long>(esp_random()));
