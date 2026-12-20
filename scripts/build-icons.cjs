@@ -10,4 +10,4 @@ for (const size of [16, 32, 48, 64, 128, 256, 512, 1024]) {
   writeFileSync(path.join(assets, 'icons', `${size}x${size}.png`), png)
   if (size === 512) writeFileSync(path.join(assets, 'icon.png'), png)
 }
-console.log('Generated AZORIA application icons (16–1024 px).')
+console.log('Generated YangCi application icons (16–1024 px).')

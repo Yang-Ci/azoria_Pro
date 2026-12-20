@@ -1,16 +1,27 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
   <defs>
-    <linearGradient id="surface" x1="80" y1="30" x2="420" y2="492" gradientUnits="userSpaceOnUse">
-      <stop stop-color="#303743"/><stop offset="1" stop-color="#090c12"/>
+    <linearGradient id="graphite" x1="173" y1="19" x2="300" y2="488" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#2c3239"/>
+      <stop offset=".48" stop-color="#13171d"/>
+      <stop offset="1" stop-color="#080a0e"/>
     </linearGradient>
-    <linearGradient id="light" x1="146" y1="395" x2="366" y2="395" gradientUnits="userSpaceOnUse">
-      <stop stop-color="#4acdc6"/><stop offset="1" stop-color="#91e5ff"/>
+    <linearGradient id="edge" x1="255" y1="23" x2="255" y2="489" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#686d75"/>
+      <stop offset=".37" stop-color="#383c43"/>
+      <stop offset="1" stop-color="#25292e"/>
+    </linearGradient>
+    <linearGradient id="mint" x1="130" y1="134" x2="220" y2="300" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#86ffeb"/>
+      <stop offset=".55" stop-color="#39e3d5"/>
+      <stop offset="1" stop-color="#13b4c5"/>
+    </linearGradient>
+    <linearGradient id="porcelain" x1="340" y1="132" x2="199" y2="393" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#ffffff"/>
+      <stop offset=".58" stop-color="#f4f9ff"/>
+      <stop offset="1" stop-color="#c9dfec"/>
     </linearGradient>
   </defs>
-  <rect x="24" y="24" width="464" height="464" rx="110" fill="url(#surface)"/>
-  <rect x="25" y="25" width="462" height="462" rx="109" fill="none" stroke="#ffffff" stroke-opacity=".16" stroke-width="2"/>
-  <rect x="83" y="107" width="346" height="270" rx="36" fill="#05080d" fill-opacity=".45" stroke="#aabccc" stroke-opacity=".25" stroke-width="8"/>
-  <rect x="235" y="376" width="42" height="26" rx="8" fill="#8197a7"/>
-  <rect x="167" y="397" width="178" height="12" rx="6" fill="url(#light)"/>
-  <circle cx="390" cy="341" r="7" fill="#7ee4d4"/>
+  <path fill="url(#graphite)" stroke="url(#edge)" stroke-width="3" d="M256 22C361 22 414 22 452 60S490 151 490 256 490 414 452 452 361 490 256 490 98 490 60 452 22 361 22 256 22 98 60 60 151 22 256 22Z"/>
+  <path fill="url(#mint)" d="M118 136H172Q190 136 199 152L238 220 186 310Q182 317 178 310L97 170C88 154 99 136 118 136Z"/>
+  <path fill="url(#porcelain)" d="M337 136H390C409 136 420 156 411 172L287 387Q278 403 259 403H205C186 403 175 383 184 367L308 152Q317 136 337 136Z"/>
 </svg>
