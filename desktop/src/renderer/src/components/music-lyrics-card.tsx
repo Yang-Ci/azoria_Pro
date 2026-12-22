@@ -1,7 +1,7 @@
 import { AlbumSleeve } from "./album-sleeve"
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react"
-import { AudioLines, Info, ListEnd, PictureInPicture2, Timer, Minus, Plus, Pause, Play, RefreshCw, Repeat1, Repeat2, Shuffle, SkipBack, SkipForward } from "lucide-react"
-import type { MusicControlRequest, MusicSource, MusicTrack } from "../../../shared/contracts"
+import { AudioLines, GalleryHorizontalEnd, Info, ListEnd, ListMusic, PictureInPicture2, Timer, Minus, Plus, Pause, Play, RefreshCw, Repeat1, Repeat2, Shuffle, SkipBack, SkipForward } from "lucide-react"
+import { canPreviewQueue, gallerySong, isEdgePlayer, type MusicControlRequest, type MusicSource, type MusicTrack } from "../../../shared/contracts"
 import { formatTime, neteasePlaybackMode, useMusicPlayer } from "./use-music-player"
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog"
 import { Button } from "@/components/ui/button"
@@ -116,6 +116,17 @@ function PlaybackControls({ track, positionMs, busy, onPositionChange, onControl
 }
 
 export function MusicLyricsCard() {
+  const [gallery, setGallery] = useState(() => localStorage.getItem("yangci.music-layout") === "gallery")
+  const [webQueue, setWebQueue] = useState(() => localStorage.getItem("yangci.netease-edge-queue") === "on")
+  const toggleWebQueue = () => {
+    setWebQueue(!webQueue)
+    try { localStorage.setItem("yangci.netease-edge-queue", webQueue ? "off" : "on") } catch { /* Session only. */ }
+  }
+  const switchLayout = () => {
+    setGallery(!gallery)
+    followLyrics()
+    try { localStorage.setItem("yangci.music-layout", gallery ? "lyrics" : "gallery") } catch { /* Session only. */ }
+  }
   const { snapshot, track, loading, busy, controlError, setSeekingMs, positionMs, currentIndex,
     refresh, runControl, calibrate, offsetMs, setOffset } = useMusicPlayer()
   const { layout, ready, reveal } = useAlbumEntrance(track)
@@ -169,7 +180,7 @@ export function MusicLyricsCard() {
     }
     frame = window.requestAnimationFrame(scroll)
     return cleanup
-  }, [ready, browsing, currentIndex, track?.title, track?.artist, snapshot.lines.length])
+  }, [ready, browsing, gallery, currentIndex, track?.title, track?.artist, snapshot.lines.length])
   useEffect(() => { followLyrics() }, [track?.title, track?.artist, followLyrics])
 
   const seekOrCalibrate = useCallback(async (positionMs: number) => {
@@ -187,13 +198,22 @@ export function MusicLyricsCard() {
   const playbackLabel = track?.status === "playing" ? "正在播放" : track?.status === "paused" ? "已暂停" : track?.status === "stopped" ? "已停止" : "音乐歌词"
   const provider = snapshot.provider === "netease" ? "网易云音乐" : snapshot.provider === "qqmusic" ? "QQ 音乐" : "LRCLIB"
   const album = track?.album && track.album !== track.title ? track.album : ""
-  return <section className="music-page" aria-label="音乐歌词">
+  return <section className="music-page" data-gallery={gallery} aria-label="音乐歌词">
     <div className="music-toolbar">
       <div className="music-source">
         <AudioLines size={19} />
         <span>{playbackLabel}</span>
         {track && <span>{sourceLabel(track.source)}</span>}
       </div>
+      {gallery && isEdgePlayer(track) && <Button variant="outline" className="music-layout-switch edge-queue"
+        aria-pressed={webQueue} onClick={toggleWebQueue}
+        title={webQueue ? "已启用，点击停止读取 Edge 中网易云音乐的队列" : "允许只读本机 Edge 默认配置中的网易云播放队列和模式"}>
+        <ListEnd />网易云队列
+      </Button>}
+      <Button variant="outline" className="music-layout-switch" onClick={switchLayout}
+        title={gallery ? "切换到歌词模式" : "切换到立体封面"}>
+        {gallery ? <ListMusic /> : <GalleryHorizontalEnd />}{gallery ? "歌词模式" : "立体封面"}
+      </Button>
       <Button variant="outline" size="icon" aria-label="打开迷你播放器" title="打开迷你播放器"
         onClick={() => void window.azoria.music.openMini()}><PictureInPicture2 /></Button>
       {track && snapshot.lines.length > 0 && <Dialog>
@@ -246,10 +266,11 @@ export function MusicLyricsCard() {
     </div>
     <div className="music-layout" ref={layout} data-loading={!ready}>
       <div className="music-player">
-        <AlbumSleeve url={track?.artworkUrl ?? ""} title={track?.title ?? ""} onReady={reveal}
-          song={track ? JSON.stringify([track.trackId, track.title, track.artist, track.album]) : ""}
+        <AlbumSleeve url={track?.artworkUrl ?? ""} title={track?.title ?? ""} onReady={reveal} gallery={gallery}
+          song={gallerySong(track)} artist={track?.artist} queueEnabled={canPreviewQueue(track)} webQueue={webQueue && isEdgePlayer(track)}
           playing={ready && track?.status === "playing"} />
         {ready && track ? <>
+          {gallery && <div className="gallery-lyric">{snapshot.lines[currentIndex]?.text}</div>}
           <div className="music-meta">
             <h1 title={track.title}>{track.title}</h1>
             <p title={[track.artist, album].filter(Boolean).join(" · ")}>
@@ -259,9 +280,9 @@ export function MusicLyricsCard() {
           </div>
           <PlaybackControls track={track} positionMs={positionMs} busy={busy} onPositionChange={setSeekingMs} onControl={runControl} onCalibrate={seekOrCalibrate} />
           {controlError && <p role="alert" className="mt-2 text-sm text-red-400">{controlError}</p>}
-        </> : <p className="music-loading" role="status">正在加载歌曲中...</p>}
+        </> : <p className="music-loading" role="status">{gallery && !track ? "等待播放歌曲" : "正在加载歌曲中..."}</p>}
       </div>
-      {ready && track && <div className="lyrics-panel">
+      {ready && track && !gallery && <div className="lyrics-panel">
         <div ref={lyricsRef} role="region" aria-label="同步歌词" className="music-lyrics" data-timed={snapshot.lines.length > 0} data-browsing={browsing}
           onWheel={browseLyrics} onTouchMove={browseLyrics}>
           {snapshot.lines.map((line, index) => <button type="button" key={`${line.timeMs}-${index}`}

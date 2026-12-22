@@ -106,10 +106,34 @@ either direction.
 
 <img src="docs/images/yangci-mini-player.png" alt="Mini player with artwork, current lyric, playback controls and seek bar" width="400">
 
-If the player reports the title before the artwork, YangCi continues to check
-for the cover and looks for a higher-resolution version in the background.
-It caches successful catalog matches locally and uses a default record sleeve
-when no cover is available.
+#### 3D covers and playback queue
+
+On the music page, select **3D covers** (立体封面). Scroll, drag, click a cover,
+or use the arrow keys to browse while the song keeps playing. Press `Home` or
+select **回到当前歌曲** to return to the current track. Choose **歌词模式** to
+switch back to lyrics.
+
+![Demo gallery with listening history on the left, the current track in the center, and upcoming songs on the right](docs/images/yangci-desktop-gallery.jpg)
+
+- **Left** shows up to 12 recent plays, with the newest closest to the center.
+  YangCi saves this history locally across restarts.
+- **Center** starts on the current track. YangCi fetches and caches NetEase
+  artwork in the background at up to 1200 × 1200 pixels, subject to source quality.
+- **Right** previews up to six upcoming tracks. On Linux, YangCi uses
+  `playerctl` to identify the player and `busctl` to read its MPRIS TrackList
+  when available. The right side stays empty during shuffle, single-track
+  repeat, or when YangCi cannot determine the order.
+
+The gallery shows each title and artist pair once. The current song takes
+priority, followed by upcoming songs and then the most recent play. This
+leaves the playback log and the player's queue intact.
+
+**NetEase Cloud Music in Edge on Linux** has an optional **网易云队列** toggle
+in the gallery. It defaults to off. Turn it on to let YangCi read the NetEase
+web player's saved queue and playback mode locally in Edge's default profile.
+The preview requires a unique match for the current track. Click again to
+disable it. This feature requires Python 3 and `libsnappy.so.1`. Previews may
+lag or disappear if the site delays saving its queue or changes its storage format.
 
 ### Information island on Windows and Linux X11
 

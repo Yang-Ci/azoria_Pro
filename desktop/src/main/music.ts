@@ -215,7 +215,7 @@ function isSmallPng(url: string): boolean {
   if (!url.startsWith(prefix)) return false
   const header = Buffer.from(url.slice(prefix.length, prefix.length + 32), "base64")
   return header.length === 24 && header.toString("ascii", 12, 16) === "IHDR"
-    && Math.max(header.readUInt32BE(16), header.readUInt32BE(20)) < 400
+    && Math.max(header.readUInt32BE(16), header.readUInt32BE(20)) < 700
 }
 
 /** Song metadata can fill missing artwork/duration, but never playback position. */
@@ -249,17 +249,26 @@ async function neteaseMetadata(track: MusicTrack): Promise<CatalogMetadata | nul
   if (!song) return null
   const durationMs = typeof song.duration === "number" && Number.isFinite(song.duration) && song.duration > 0 && song.duration <= 86_400_000 ? song.duration : 0
   const album = song.album && typeof song.album === "object" ? song.album as Record<string, unknown> : {}
+  return { durationMs, artworkUrl: await neteaseArtwork(text(album.picUrl)) }
+}
+
+export async function neteaseArtwork(address: string): Promise<string> {
+  return await artworkAtSize(address, 1200) || artworkAtSize(address, 960)
+}
+
+async function artworkAtSize(address: string, sizePx: number): Promise<string> {
   let artworkUrl = ""
   try {
-    const url = new URL(text(album.picUrl))
+    const url = new URL(address)
     if (url.protocol !== "https:" && url.protocol !== "http:") throw new Error("invalid artwork protocol")
     if (!/(^|\.)music\.126\.net$/i.test(url.hostname)) throw new Error("invalid artwork host")
     url.protocol = "https:"
-    url.searchParams.set("param", "800y800")
+    if (url.port || url.username || url.password) return ""
+    url.search = `?param=${sizePx}y${sizePx}`
     const controller = new AbortController()
     const timer = setTimeout(() => controller.abort(), 5000)
     try {
-      const response = await fetch(url, { headers: requestHeaders, signal: controller.signal })
+      const response = await fetch(url, { headers: requestHeaders, signal: controller.signal, redirect: "error" })
       const finalUrl = new URL(response.url)
       const type = (response.headers.get("content-type") ?? "").split(";")[0]!.toLowerCase()
       if (!response.ok || finalUrl.protocol !== "https:" || !/(^|\.)music\.126\.net$/i.test(finalUrl.hostname) || !["image/jpeg", "image/jpg", "image/png", "image/webp"].includes(type)) throw new Error("invalid artwork response")
@@ -276,8 +285,8 @@ async function neteaseMetadata(track: MusicTrack): Promise<CatalogMetadata | nul
       }
       if (size) artworkUrl = `data:${type === "image/jpg" ? "image/jpeg" : type};base64,${Buffer.concat(chunks).toString("base64")}`
     } finally { clearTimeout(timer) }
-  } catch { /* Duration remains useful even when the cover cannot be downloaded. */ }
-  return { durationMs, artworkUrl }
+  } catch { /* Keep the player preview on network errors. */ }
+  return artworkUrl
 }
 
 export function neteaseSongId(trackId: string): string | null {

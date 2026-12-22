@@ -70,6 +70,9 @@ const api: DesktopApi = {
       }
     },
     snapshot: () => ipcRenderer.invoke("music:snapshot"),
+    history: song => ipcRenderer.invoke("music:history", song),
+    upcoming: song => ipcRenderer.invoke("music:upcoming", song),
+    edgeGallery: (song, revision) => ipcRenderer.invoke("music:edge-gallery", song, revision),
     calibrate: (positionMs: number) => ipcRenderer.invoke("music:calibrate", positionMs),
     control: (request: MusicControlRequest) => ipcRenderer.invoke("music:control", request),
   },

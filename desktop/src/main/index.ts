@@ -2,7 +2,7 @@ import { createHmac } from "node:crypto"
 import path from "node:path"
 import { execFile } from "node:child_process"
 import { app, BrowserWindow, dialog, globalShortcut, ipcMain, Menu, nativeImage, Notification, powerMonitor, safeStorage, screen, Tray, type OpenDialogOptions } from "electron"
-import type { ControlRequest, MusicSnapshot } from "../shared/contracts"
+import { gallerySong, type ControlRequest, type MusicSnapshot } from "../shared/contracts"
 import type { ApiProviderInput } from "../shared/usage"
 import { loadConfig, saveDisplayPreference } from "./config"
 import { DiagnosticsController } from "./diagnostics"
@@ -12,6 +12,9 @@ import { LocalLogger } from "./logger"
 import { MonitorController } from "./monitor"
 import { WallpaperManager } from "./wallpaper"
 import { MiniPlayerWindow } from "./mini-player"
+import { MusicHistory } from "./music-history"
+import { EdgeGallery } from "./edge-gallery"
+import { upcomingTracks } from "./music-queue"
 import { MusicManager } from "./music"
 import { MusicCoverCache } from "./music-cover-cache"
 import { TouchSleepManager } from "./touch-sleep"
@@ -230,12 +233,15 @@ if (hasInstanceLock) void app.whenReady().then(async () => {
   const powerData = new PowerDataService()
   const touchRotation = new TouchRotationManager(app.getPath("userData"))
   await measureStartup("touch-rotation", () => touchRotation.initialize())
+  const covers = new MusicCoverCache(path.join(app.getPath("userData"), "music-covers-v1"))
+  const edgeGallery = new EdgeGallery(isDevelopment ? path.join(app.getAppPath(), "desktop/tools/netease_queue.py")
+    : path.join(process.resourcesPath, "tools/netease_queue.py"), covers)
   const music = new MusicManager(
     isDevelopment
       ? path.resolve(app.getAppPath(), "sidecar/target/release", process.platform === "win32" ? "azoria-ddc-sidecar.exe" : "azoria-ddc-sidecar")
       : path.join(process.resourcesPath, "sidecar", process.platform === "win32" ? "azoria-ddc-sidecar.exe" : "azoria-ddc-sidecar"),
     undefined,
-    new MusicCoverCache(path.join(app.getPath("userData"), "music-covers-v1")),
+    covers,
   )
   const mini = new MiniPlayerWindow(isDevelopment, () => {
     showWindow()
@@ -252,7 +258,24 @@ if (hasInstanceLock) void app.whenReady().then(async () => {
     else musicListeners.delete(sender)
   })
   let updateIslandMusic: ((snapshot: MusicSnapshot) => void) | undefined
+  const thumbnail = (url: string) => {
+    try {
+      if (!url.startsWith("data:image/") || url.length > 12 * 1024 * 1024) return ""
+      const image = nativeImage.createFromDataURL(url)
+      if (image.isEmpty()) return ""
+      const { width, height } = image.getSize()
+      const extent = Math.max(width, height)
+      if (extent <= 1200 && url.startsWith("data:image/jpeg;") && url.length < 2_000_000) return url
+      const small = extent <= 1200 ? image : image.resize(width >= height ? { width: 1200 } : { height: 1200 })
+      return "data:image/jpeg;base64," + small.toJPEG(94).toString("base64")
+    } catch { return "" }
+  }
+  const history = new MusicHistory(path.join(app.getPath("userData"), "music-history-v1.json"), thumbnail)
+  await history.load()
+  let currentTrack: MusicSnapshot["track"] = null
   music.startPolling(snapshot => {
+    currentTrack = snapshot.track
+    history.observe(currentTrack)
     updateIslandMusic?.(snapshot)
     for (const sender of musicListeners) {
       if (sender.isDestroyed()) musicListeners.delete(sender)
@@ -530,6 +553,18 @@ if (hasInstanceLock) void app.whenReady().then(async () => {
     return window?.isVisible() && !window.isMinimized() ? diagnostics.report() : null
   })
   ipcMain.handle("music:snapshot", () => music.snapshot())
+  ipcMain.handle("music:history", ({ sender }, song) =>
+    sender === mainWindow?.webContents && song === gallerySong(currentTrack) ? history.previous(currentTrack) : [])
+  ipcMain.handle("music:upcoming", async ({ sender }, song) => {
+    if (sender !== mainWindow?.webContents || !currentTrack || song !== gallerySong(currentTrack)) return []
+    const items = await upcomingTracks(currentTrack, thumbnail)
+    return song === gallerySong(currentTrack) ? items : []
+  })
+  ipcMain.handle("music:edge-gallery", async ({ sender }, song, revision) => {
+    if (sender !== mainWindow?.webContents || !currentTrack || song !== gallerySong(currentTrack)) return null
+    const result = await edgeGallery.read(currentTrack, history.previous(currentTrack), revision)
+    return song === gallerySong(currentTrack) ? result : null
+  })
   ipcMain.handle("music:calibrate", (_event, positionMs: number) => music.calibrate(positionMs))
   ipcMain.handle("music:control", (_event, request) => music.control(request))
 

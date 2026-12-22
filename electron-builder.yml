@@ -21,7 +21,10 @@ extraResources:
   - from: desktop/tools/touch_update.py
     to: tools/touch_update.py
 linux:
+  # NetEase queue access is opt-in and Linux-only.
   extraResources:
+    - from: desktop/tools/netease_queue.py
+      to: tools/netease_queue.py
     - from: sidecar/target/release/azoria-ddc-sidecar
       to: sidecar/azoria-ddc-sidecar
     - from: desktop/daozai/target/release/daozai

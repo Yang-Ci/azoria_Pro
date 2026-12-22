@@ -335,6 +335,31 @@ export type MusicControlRequest =
   | { action: "set-shuffle"; enabled: boolean }
   | { action: "set-repeat"; repeatMode: Exclude<MusicRepeatMode, "unknown"> }
 
+// The gallery shows the playing track plus up to six covers on each side.
+export const galleryRadius = 6
+export type GalleryItem = Pick<MusicTrack, "title" | "artist" | "artworkUrl">
+
+export interface EdgeGallerySnapshot {
+  revision: string
+  loading: boolean
+  current: string
+  history: string[]
+  upcoming: GalleryItem[]
+}
+
+export function isEdgePlayer(track: MusicTrack | null) {
+  return track?.detectedBy === "mpris" && /^edge(?:\.instance\d+)?$/.test(track.sourceAppId)
+}
+
+export function canPreviewQueue(track: MusicTrack | null) {
+  return track?.detectedBy === "mpris" && (track.status === "playing" || track.status === "paused")
+    && track.shuffleActive === false && (track.repeatMode === "none" || track.repeatMode === "list")
+}
+
+export function gallerySong(track: MusicTrack | null) {
+  return track ? JSON.stringify([track.sourceAppId, track.trackId, track.title, track.artist, track.album]) : ""
+}
+
 export interface MusicTrack {
   title: string
   artist: string
@@ -530,6 +555,9 @@ export interface DesktopApi {
     onOpenPage(callback: () => void): () => void
     onUpdate(callback: (snapshot: MusicSnapshot) => void): () => void
     snapshot(): Promise<MusicSnapshot>
+    history(song: string): Promise<GalleryItem[]>
+    upcoming(song: string): Promise<GalleryItem[]>
+    edgeGallery(song: string, revision: string): Promise<EdgeGallerySnapshot | null | "unchanged">
     calibrate(positionMs: number): Promise<MusicSnapshot>
     control(request: MusicControlRequest): Promise<MusicSnapshot>
   }

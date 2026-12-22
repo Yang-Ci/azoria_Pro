@@ -1,4 +1,5 @@
 import { memo, useEffect, useLayoutEffect, useRef, useState } from "react"
+import { CoverFlow } from "./cover-flow"
 
 const silver = "#b4bac9"
 const reducedMotion = "(prefers-reduced-motion: reduce)"
@@ -73,8 +74,12 @@ const Wave = memo(function Wave() {
 })
 
 interface SleeveProps {
+  gallery?: boolean
+  queueEnabled?: boolean
+  webQueue?: boolean
   url: string
   title: string
+  artist?: string
   song: string
   playing: boolean
   onReady(): void
@@ -83,7 +88,7 @@ interface SleeveProps {
 const fallback = { url: "", song: "", tint: silver }
 interface Layers { current: typeof fallback; previous?: typeof fallback; revision: number }
 
-export const AlbumSleeve = memo(function AlbumSleeve({ url, title, song, playing, onReady }: SleeveProps) {
+export const AlbumSleeve = memo(function AlbumSleeve({ url, title, artist, song, playing, onReady, gallery, queueEnabled, webQueue }: SleeveProps) {
   const [{ current, previous, revision }, setLayers] = useState<Layers>({ current: fallback, revision: 0 })
   const ready = useRef(onReady)
   useLayoutEffect(() => { ready.current = onReady }, [onReady])
@@ -124,6 +129,10 @@ export const AlbumSleeve = memo(function AlbumSleeve({ url, title, song, playing
     const timeout = window.setTimeout(() => setLayers(state => ({ ...state, previous: undefined })), 340)
     return () => clearTimeout(timeout)
   }, [previous])
+
+  if (gallery) return <CoverFlow webQueue={webQueue} queueEnabled={queueEnabled}
+    url={song === current.song ? current.url : ""} tint={current.tint} song={song}
+    title={title} artist={artist ?? ""} fallback={<Wave />} />
 
   return <div className="album-sleeve" style={{ color: current.tint }}>
     <Vinyl playing={playing} />

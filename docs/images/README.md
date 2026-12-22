@@ -5,7 +5,9 @@ use the desktop React renderer with demonstration data. The wallpaper library
 shows the demo cover and three original illustrations of hills at different times of day.
 The clock controls screenshot comes from the native
 Daozai window on a virtual X11 display with the same fictional track and cover.
-These previews show the desktop build from December 18, 2026.
+The lyrics and 3D gallery screenshots show the December 22, 2026 build.
+The gallery uses a simulated queue and original geometric designs for the
+surrounding covers. The remaining desktop previews are from December 18, 2026.
 
 ## Touch screenshots
 

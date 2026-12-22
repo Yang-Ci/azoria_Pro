@@ -119,6 +119,7 @@ pub fn get(include_artwork: bool) -> Result<Value, String> {
         "{{mpris:trackid}}",
         "{{shuffle}}",
         "{{loop}}",
+        "{{playerInstance}}",
     ]
     .join("\t");
     let output = Command::new("playerctl")
@@ -159,7 +160,8 @@ pub fn get(include_artwork: bool) -> Result<Value, String> {
                 "artworkVersion": artwork_version(artwork),
                 "artworkUrl": artwork_data_url(artwork, include_artwork),
                 "trackId": columns.get(8).unwrap_or(&"").trim(),
-                "sourceAppId": columns.first().unwrap_or(&"").trim(),
+                "sourceAppId": columns.get(11).filter(|v| !v.trim().is_empty())
+                    .or_else(|| columns.first()).unwrap_or(&"").trim(),
                 "status": status,
                 "positionMs": position_ms,
                 "durationMs": duration_ms,
